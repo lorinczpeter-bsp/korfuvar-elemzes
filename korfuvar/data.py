@@ -429,6 +429,8 @@ def trend(df: pd.DataFrame) -> pd.DataFrame:
 
 
 EXPORT_TIPUSOK = {"Export", "Nemzetközi áruszállítás (exportőr részére)"}
+IMPORT_TIPUSOK = {"Import"}
+NINCS_NAPLO = "– (nincs fuvarnapló)"
 
 
 def read_fuvarnaplo(src, nev: str | None = None) -> pd.DataFrame:
@@ -452,6 +454,7 @@ def read_fuvarnaplo(src, nev: str | None = None) -> pd.DataFrame:
     o = pd.DataFrame({
         "fuvar": df["Fuvarszám"].astype(str).str.strip().str.split("-").str[0],
         "tipus": df["Fuvarfeladat típusa"].astype(str).str.strip(),
+        "megbizo": df["Megbízó"].astype(str).str.strip() if "Megbízó" in df else np.nan,
         "dij_eur": d.where(pn == "EUR"),
         "penznem": pn,
         "felvetel": pd.to_datetime(df.get("Első Felvételi állomás időkapu (dátum)"), errors="coerce"),
@@ -542,3 +545,49 @@ def vallalkozoi(p: pd.DataFrame, b: pd.DataFrame, tobblet_kor: float = 50.0) -> 
     o["Javaslat"] = np.where(neg, "Kiadni", np.where(o["Kategória"] == KATEGORIAK[2], "Figyelni", "Megtartani"))
     rend = {"Kiadni": 0, "Figyelni": 1, "Megtartani": 2}
     return o.sort_values(["Javaslat", "Saját eredmény / kör"], key=lambda c: c.map(rend) if c.name == "Javaslat" else c)
+
+
+def kor_megbizok(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
+    """Körönként az export és az import megbízó(k) a Fuvarnaplóból (fuvarszám alapján).
+
+    A körfuvar-fájl „Megbízók” oszlopa nem mondja meg, melyik megbízó melyik irány, ezért ez a
+    Fuvarnapló „Megbízó” + „Fuvarfeladat típusa” oszlopából jön. Több megbízó esetén „ | ”-vel elválasztva.
+    """
+    df = korok.copy()
+    if naplo is None or naplo.empty or "megbizo" not in naplo or naplo["megbizo"].isna().all():
+        df["Export megbízó"] = df["Import megbízó"] = NINCS_NAPLO
+        return df
+    n = naplo.drop_duplicates("fuvar").set_index("fuvar")
+    e = df[["Kör ID", "Hónap", "Fuvarszámok"]].copy()
+    e["fuvar"] = e["Fuvarszámok"].astype(str).str.split(",")
+    e = e.explode("fuvar")
+    e["fuvar"] = e["fuvar"].str.strip().str.split("-").str[0]
+    e = e[e["fuvar"].str.fullmatch(r"\d+", na=False)].drop_duplicates(["Kör ID", "Hónap", "fuvar"])
+    e["tipus"] = e["fuvar"].map(n["tipus"])
+    e["megbizo"] = e["fuvar"].map(n["megbizo"])
+    e["van"] = e["tipus"].notna()
+
+    def osszefuz(sor: pd.DataFrame, tipusok: set[str]) -> pd.Series:
+        x = sor[sor["tipus"].isin(tipusok) & sor["megbizo"].notna()]
+        return x.groupby(["Kör ID", "Hónap"])["megbizo"].agg(lambda v: " | ".join(sorted(set(v))))
+
+    s = pd.DataFrame({"van": e.groupby(["Kör ID", "Hónap"])["van"].any(),
+                      "Export megbízó": osszefuz(e, EXPORT_TIPUSOK),
+                      "Import megbízó": osszefuz(e, IMPORT_TIPUSOK)})
+    for c, nincs in [("Export megbízó", "– (nincs export)"), ("Import megbízó", "– (nincs import)")]:
+        s[c] = s[c].where(s[c].notna(), np.where(s["van"], nincs, "– (hiányzik a fuvarnaplóból)"))
+    df = df.merge(s[["Export megbízó", "Import megbízó"]].reset_index(), on=["Kör ID", "Hónap"], how="left")
+    df[["Export megbízó", "Import megbízó"]] = df[["Export megbízó", "Import megbízó"]].fillna(
+        "– (hiányzik a fuvarnaplóból)")
+    return df
+
+
+def megbizo_lista(s: pd.Series) -> list[str]:
+    """Egyedi megbízók egy „ | ”-vel összefűzött oszlopból (szűrő opciói)."""
+    return sorted(set(s.dropna().astype(str).str.split(r"\s*\|\s*").explode()))
+
+
+def van_kozos(s: pd.Series, valasztott: list[str]) -> pd.Series:
+    """Igaz, ha a kör megbízói között van a kiválasztottak közül legalább egy."""
+    v = set(valasztott)
+    return s.fillna("").astype(str).str.split(r"\s*\|\s*").map(lambda x: bool(v.intersection(x)))
