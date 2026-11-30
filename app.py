@@ -300,18 +300,18 @@ elvart = elvart_pct / 100
 alap_p = korok[korok["Pénzügyi körben"] & korok["Hónap"].isin(valasztott)]
 p = alap_p
 if orszag:
-    p = p[p["Célország"].isin(orszag)]
+    p = p.loc[p["Célország"].isin(orszag)]
 if exp_megb:
-    p = p[kd.van_kozos(p["Export megbízó"], exp_megb)]
+    p = p.loc[kd.van_kozos(p["Export megbízó"], exp_megb)]
 if imp_megb:
-    p = p[kd.van_kozos(p["Import megbízó"], imp_megb)]
+    p = p.loc[kd.van_kozos(p["Import megbízó"], imp_megb)]
 if min_ism > 1:
     gyakorisag = alap_p["Viszonylat"].value_counts()
-    p = p[p["Viszonylat"].map(gyakorisag).fillna(0).ge(min_ism) & ~p["Viszonylat"].astype(str).str.startswith("–")]
+    p = p.loc[p["Viszonylat"].map(gyakorisag).fillna(0).ge(min_ism) & ~p["Viszonylat"].astype(str).str.startswith("–")]
 if (dij_tol, dij_ig) != (0.0, dij_max):
-    p = p[p["Bevétel / km"].between(dij_tol, dij_ig if dij_ig < dij_max else np.inf)]
+    p = p.loc[p["Bevétel / km"].between(dij_tol, dij_ig if dij_ig < dij_max else np.inf)]
 if (km_tol, km_ig) != (0.0, km_max):
-    p = p[p["Km"].between(km_tol, km_ig)]
+    p = p.loc[p["Km"].between(km_tol, km_ig)]
 st.markdown(f'<div class="talalat">A szűrésnek megfelel: <b>{len(p)} kör</b> · <b>{fmt(p["Km"].sum(), "{:,.0f} km")}</b> '
             f'(a kiválasztott hónapok {len(alap_p)} értékelt köréből). A szűrés minden fülre érvényes.</div>',
             unsafe_allow_html=True)
