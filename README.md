@@ -17,7 +17,7 @@ tehetők; ezeket a `.gitignore` kizárja a repóból.
 ## Belépés (Bábolna Sped portál)
 
 Az app csak Google-belépés után, a portál jogosultságtáblájában engedélyezett fiókkal nyílik meg
-(app kulcs: `korfuvar`). A felső sáv „Alkalmazások” menüje a portálra és a felhasználó többi appjára visz.
+(app kulcs: `korfuvar`). A felső sáv „Alkalmazások” eleme a portál főoldalára visz vissza.
 A közös `bsp_guard.py` a `bsp-portal` repóból származik. Szükséges Secrets (a repóba soha):
 
 ```toml
