@@ -14,6 +14,10 @@ import streamlit as st
 from korfuvar import data as kd
 from korfuvar import sheets
 from korfuvar import sugo
+import bsp_guard
+if not hasattr(bsp_guard, 'help_html'):  # Streamlit Cloud frissítés után a régi modul maradhat a memóriában
+    import importlib
+    importlib.reload(bsp_guard)
 from bsp_guard import help_html, portal_link_html, require_access
 
 ROOT = Path(__file__).parent
