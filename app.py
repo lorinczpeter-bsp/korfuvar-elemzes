@@ -13,7 +13,8 @@ import streamlit as st
 
 from korfuvar import data as kd
 from korfuvar import sheets
-from bsp_guard import portal_link_html, require_access
+from korfuvar import sugo
+from bsp_guard import help_html, portal_link_html, require_access
 
 ROOT = Path(__file__).parent
 NAVY, YELLOW, BG, BORDER, MUTED = "#2A3756", "#F2E47D", "#F4F5F8", "#E3E6EC", "#5B6475"
@@ -91,7 +92,8 @@ def brand():
     st.markdown(f"""<div class="topbar"><div class="topbar-in">
       <img src="data:image/png;base64,{asset64('logo_ui.png')}" alt="Bábolna Sped">
       <div class="crumb">{portal_link_html()}<span class="sep">/</span>
-      <span class="cur">Körfuvar-elemzés</span></div></div></div>""", unsafe_allow_html=True)
+      <span class="cur">Körfuvar-elemzés</span></div>
+      {help_html(sugo.CIM, sugo.BEVEZETO, sugo.FEJEZETEK, sugo.LABLEC)}</div></div>""", unsafe_allow_html=True)
 
 
 def kpi(col, label, value, sub="", dark=False, pill=None):
