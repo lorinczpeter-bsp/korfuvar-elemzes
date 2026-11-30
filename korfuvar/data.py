@@ -590,4 +590,5 @@ def megbizo_lista(s: pd.Series) -> list[str]:
 def van_kozos(s: pd.Series, valasztott: list[str]) -> pd.Series:
     """Igaz, ha a kör megbízói között van a kiválasztottak közül legalább egy."""
     v = set(valasztott)
-    return s.fillna("").astype(str).str.split(r"\s*\|\s*").map(lambda x: bool(v.intersection(x)))
+    # mindig bool típus: üres bemenetnél object típusú Series oszlopválasztásnak számítana a df[...]-ben
+    return s.fillna("").astype(str).str.split(r"\s*\|\s*").map(lambda x: bool(v.intersection(x))).astype(bool)
