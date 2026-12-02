@@ -312,14 +312,28 @@ for kulcs, ertek in SZURO_ALAP.items():
 st.session_state["sz_honap"] = [h for h in st.session_state["sz_honap"] if h in honapok] or honapok
 
 
-def _illeszt(v, opciok):
-    """A régi értéket a legközelebbi választható értékre igazítja (pl. új adat után)."""
-    return min(opciok, key=lambda o: abs(o - float(v)))
+def _illeszt(v, opciok, alap):
+    """A régi értéket a legközelebbi választható értékre igazítja (pl. új adat után).
+
+    Bármilyen érvénytelen állapotnál (None, régi formátum, nem szám) az alapértéket adja vissza.
+    """
+    try:
+        return min(opciok, key=lambda o: abs(o - float(v)))
+    except (TypeError, ValueError):
+        return alap
 
 
-st.session_state["sz_dij"] = tuple(_illeszt(v, DIJ_OPCIOK) for v in st.session_state["sz_dij"])
-st.session_state["sz_km"] = tuple(_illeszt(v, KM_OPCIOK) for v in st.session_state["sz_km"])
-st.session_state["sz_elvart"] = _illeszt(st.session_state["sz_elvart"], ELVART_OPCIOK)
+def _tartomany(kulcs, opciok):
+    alap = SZURO_ALAP[kulcs]
+    v = st.session_state.get(kulcs)
+    if not isinstance(v, (tuple, list)) or len(v) != 2:
+        return alap
+    return tuple(sorted(_illeszt(x, opciok, a) for x, a in zip(v, alap)))
+
+
+st.session_state["sz_dij"] = _tartomany("sz_dij", DIJ_OPCIOK)
+st.session_state["sz_km"] = _tartomany("sz_km", KM_OPCIOK)
+st.session_state["sz_elvart"] = _illeszt(st.session_state.get("sz_elvart"), ELVART_OPCIOK, 0.0)
 
 
 def szurok_torlese():
