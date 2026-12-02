@@ -75,3 +75,17 @@ Hozzáférés, két lehetőség közül:
   (egy exportcélhoz melyik visszfuvar hozza a legjobb kört).
 - **Partnerek**: megrendelőnként az érintett körök eredménye (egy kör több partnernél is szerepelhet).
 - **Vállalkozói összevetés**: a mindig/többnyire negatív viszonylatok kiadása; max. alvállalkozói díj = átlagos díj/kör − elvárt többlet (alap 50 €/kör). A felszabaduló autót másik export váltja ki.
+
+## Számformátum
+
+Minden szám magyar formátumú: ezres tagolás szóközzel, tizedesvessző (pl. `1 234,56 €`). A táblázatok az
+`app.py` `tabla()` függvényén keresztül jelennek meg, amely a `column_config` formátumát (pl. `%.3f`) erre
+fordítja; új táblázatnál is ezt használd `st.dataframe` helyett.
+
+## Export / import bontás
+
+Az ágak díja a Fuvarnaplóból jön (fuvarszám → fuvarfeladat típusa, vállalási díj), a km-e becslés: a címek
+irányítószámának koordinátájából (légvonal × 1,25), a kör tényleges rakott és üres km-ére arányosítva.
+Irányítószám-koordináták: `config/iranyitoszamok.csv.gz`, forrás: [GeoNames](https://www.geonames.org)
+(CC BY 4.0).
+
