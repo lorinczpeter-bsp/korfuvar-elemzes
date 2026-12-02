@@ -202,7 +202,9 @@ def forrasfajlok(feltoltott, minta: str = "korfuvarok_*.xlsx") -> tuple[tuple[st
 def betolt_naplo(files: tuple[tuple[str, bytes], ...]) -> pd.DataFrame | None:
     if not files:
         return None
-    return pd.concat([kd.read_fuvarnaplo(b, nev) for nev, b in files], ignore_index=True).drop_duplicates("fuvar")
+    n = pd.concat([kd.read_fuvarnaplo(b, nev) for nev, b in files], ignore_index=True)
+    # több napló esetén az a sor maradjon, amelyikben van km (újabb export)
+    return n.sort_values("km", na_position="last", key=lambda s: s.isna()).drop_duplicates("fuvar")
 
 
 brand()
@@ -237,8 +239,8 @@ with st.expander("Forrásfájlok és beállítások", expanded=False):
         st.session_state.pop("flotta", None)
     naplo_fajlok = c1.file_uploader("Fuvarnapló-export(ok) az export díjához (InnoTMS logbooks_list.xlsx)", type="xlsx",
                                     accept_multiple_files=True,
-                                    help="Fuvarszám, fuvarfeladat típusa és vállalási díj. Ebből számolja a körök "
-                                         "export szakaszának díját (Vállalkozói összevetés). Több hónap egyszerre is "
+                                    help="Fuvarszám, fuvarfeladat típusa, vállalási díj és km. Ebből számolja a körök "
+                                         "export és import ágának díját és km-ét. Több hónap egyszerre is "
                                          "feltölthető; a hónap eleji körök miatt az előző hónap vége is kell.")
     c1.caption("Forrás: InnoTMS, a „09-24-08 Sped – Új fuvarfeladat – Fuvarnapló” oldalról tölthető le.")
     flotta_fajl = c1.file_uploader("Tartalék: havi létszám CSV (ha a Google-táblázat nem érhető el)", type="csv",
@@ -656,20 +658,24 @@ with t_visz:
 # --------------------------------------------------------------------------- Export / import bontás
 with t_ag:
     st.markdown('<div class="note">Körönként külön az <strong>export</strong> és a hozzá tartozó <strong>import</strong> '
-                'ág: díja (Fuvarnapló, fuvarszám alapján), becsült km-e és fajlagos díja (€/km). Az ág eredménye = '
-                'ág díja − a kör önköltsége/km × ág km-e, így látszik, melyik ág volt mínuszos. Az ágak km-ét a '
-                'címek irányítószámából becsüljük, és a kör tényleges rakott és üres km-ére arányosítjuk; '
-                'az import felrakójához vezető üres km az importot terheli. <strong>Egyéb</strong>: harmadik '
+                'ág: díja és rakott km-e (Fuvarnapló, fuvarszám alapján), fajlagos díja (€/km) és eredménye. Az ág eredménye = '
+                'ág díja − a kör önköltsége/km × ág km-e, így látszik, melyik ág volt mínuszos. A rakott km a '
+                'Fuvarnapló „Összes km (Pontosított)” oszlopából jön; ha ez hiányzik vagy nem egyezik a kör rakott '
+                'km-ével, a címek irányítószámából becsüljük. Az üres km-et becsléssel osztjuk: az import '
+                'felrakójához vezető üres km az importot terheli. <strong>Egyéb</strong>: harmadik '
                 'országos, EU körfuvar és egyéb fuvarok.</div>', unsafe_allow_html=True)
     ab = kd.ag_bontas(p, naplo)
     bonthato = ab[ab["Bontható"]]
     hianyzo_dij = ab[ab["Ágak díja forrás"].eq("hiányzik a fuvarnaplóból") | ab["Ágak díja forrás"].eq("nincs fuvarnapló")]
     nincs_km = ab[ab["Ágak km forrás"].astype(str).str.startswith("nincs")]
+    becsult_km = ab[ab["Ágak km forrás"].astype(str).str.startswith("becslés")]
     st.caption(f"Bontható: {fmt(len(bonthato), '{:,.0f}')} kör a {fmt(len(ab), '{:,.0f}')}-ből. "
                + (f"Ágak díja hiányzik (nincs Fuvarnapló): "
                   + ", ".join(f"{h}: {fmt(n, '{:,.0f}')} kör" for h, n in hianyzo_dij.groupby("Hónap").size().items())
                   + ". " if len(hianyzo_dij) else "")
-               + (f"Km nem becsülhető (ismeretlen cím): {fmt(len(nincs_km), '{:,.0f}')} kör." if len(nincs_km) else ""))
+               + (f"Km nem becsülhető (ismeretlen cím): {fmt(len(nincs_km), '{:,.0f}')} kör. " if len(nincs_km) else "")
+               + (f"Rakott km címekből becsülve (nincs Fuvarnapló-km): {fmt(len(becsult_km), '{:,.0f}')} kör."
+                  if len(becsult_km) else ""))
     if bonthato.empty:
         st.info("Nincs bontható kör. Az ágak díjához tölts fel Fuvarnaplót a kiválasztott hónapokra "
                 "(Forrásfájlok és beállítások).")
@@ -725,9 +731,9 @@ with t_ag:
             "Kör díj / km": st.column_config.NumberColumn("Teljes kör díj / km", format="%.3f"),
             "Önköltség / km": st.column_config.NumberColumn(
                 format="%.3f", help="A kör teljes költsége / km (futással arányos + fix); mindkét ág ezzel számol"),
-            "Export km / kör": st.column_config.NumberColumn(format="%.0f", help="Becsült km (címekből, arányosítva)"),
+            "Export km / kör": st.column_config.NumberColumn(format="%.0f", help="Rakott km a Fuvarnaplóból (vagy becslés)"),
             "Import km / kör": st.column_config.NumberColumn(
-                format="%.0f", help="Becsült km, benne az import felrakójához vezető üres km")})
+                format="%.0f", help="Rakott km + az import felrakójához vezető (becsült) üres km")})
 
         st.markdown("#### Körök export és import ágai")
         av_lista = list(av.sort_values("Körök", ascending=False)["Viszonylat"])
@@ -736,7 +742,7 @@ with t_ag:
         kcol = ["Kör ID", "Hónap", "Viszonylat", "Export megbízó", "Import megbízó", "Mínuszos ág",
                 "Export díj", "Export km", "Export díj / km", "Import díj", "Import km", "Import üres km",
                 "Import díj / km", "Önköltség / km", "Export eredmény", "Import eredmény", "Egyéb díj", "Egyéb km",
-                "Eredmény", "Ágak díja forrás"]
+                "Eredmény", "Ágak díja forrás", "Ágak km forrás"]
         tabla(st, kk.sort_values("Eredmény")[kcol], hide_index=True, width="stretch", height=460, column_config={
             **{c: st.column_config.NumberColumn(format="%.3f") for c in kcol if c.endswith("/ km")},
             **{c: st.column_config.NumberColumn(format="%.0f") for c in kcol if c.endswith(" km") and "/" not in c},

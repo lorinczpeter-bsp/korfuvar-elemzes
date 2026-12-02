@@ -459,6 +459,16 @@ def read_fuvarnaplo(src, nev: str | None = None) -> pd.DataFrame:
         "penznem": pn,
         "felvetel": pd.to_datetime(df.get("Első Felvételi állomás időkapu (dátum)"), errors="coerce"),
     })
+    # Fuvaronkénti rakott km (újabb exportokban: „Összes km (Pontosított)” részfeladatonként) -> törzsenként összeg
+    km_oszlop = "Összes km (Pontosított)"
+    if km_oszlop in df:
+        k = pd.DataFrame({"fuvar": o["fuvar"], "resz": df["Fuvarszám"].astype(str).str.strip(),
+                          "km": pd.to_numeric(df[km_oszlop], errors="coerce")}).drop_duplicates("resz")
+        k["rossz"] = k["km"].isna() | (k["km"] < 0) | (k["km"] > 6000)  # hiányzó / nyilvánvalóan hibás érték
+        kg = k.groupby("fuvar").agg(km=("km", "sum"), rossz=("rossz", "any"))
+        o["km"] = o["fuvar"].map(kg["km"].where(~kg["rossz"]))
+    else:
+        o["km"] = np.nan
     o["Forrás"] = Path(nev or getattr(src, "name", "") or "").name
     return o.drop_duplicates("fuvar")
 
@@ -665,10 +675,29 @@ def ag_dijak(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
     return out
 
 
-def ag_km(korok: pd.DataFrame) -> pd.DataFrame:
-    """Körönként az export, egyéb (semleges) és import szakasz becsült km-e.
+def _naplo_ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
+    """Körönként az ágak rakott km-e a Fuvarnapló „Összes km (Pontosított)” oszlopából (ha van)."""
+    if naplo is None or naplo.empty or "km" not in naplo or naplo["km"].isna().all():
+        return pd.DataFrame(columns=["Kör ID", "Hónap"] + AGAK)
+    n = naplo.drop_duplicates("fuvar").set_index("fuvar")
+    e = korok[["Kör ID", "Hónap", "Fuvarszámok"]].copy()
+    e = e.assign(fuvar=e["Fuvarszámok"].astype(str).str.split(",")).explode("fuvar")
+    e["fuvar"] = e["fuvar"].str.strip().str.split("-").str[0]
+    e = e[e["fuvar"].str.fullmatch(r"\d+", na=False)].drop_duplicates(["Kör ID", "Hónap", "fuvar"])
+    e["ag"] = e["fuvar"].map(n["tipus"]).map(_ag)
+    e["km"] = e["fuvar"].map(n["km"])
+    ok = e.groupby(["Kör ID", "Hónap"]).apply(lambda g: g["ag"].notna().all() and g["km"].notna().all())
+    t = e.pivot_table(index=["Kör ID", "Hónap"], columns="ag", values="km", aggfunc="sum")
+    t = t.reindex(columns=AGAK).fillna(0.0)
+    return t[ok.reindex(t.index).fillna(False).astype(bool)].reset_index()
 
-    1. Becslés címekből (irányítószám → koordináta, légvonal × 1,25):
+
+def ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Körönként az export, egyéb (semleges) és import szakasz km-e.
+
+    0. Ha a Fuvarnaplóban van fuvaronkénti km („Összes km (Pontosított)”), és ezek összege egyezik
+       a kör rakott km-ével (±3%), az ágak rakott km-e ebből jön (tény), csak az üres km becsült.
+    1. Különben becslés címekből (irányítószám → koordináta, légvonal × 1,25):
        rakott: export = kifelé kezdő → kifelé záró, egyéb = semleges kezdő → záró,
        import = befelé kezdő → befelé záró;
        üres rávezetés: egyéb = kifelé záró → semleges kezdő, import = előző lerakó → befelé kezdő.
@@ -682,6 +711,7 @@ def ag_km(korok: pd.DataFrame) -> pd.DataFrame:
     def pont(cim, alap=None):
         return geo.koordinata(cim, alap)
 
+    naplo_km = _naplo_ag_km(korok, naplo).set_index(["Kör ID", "Hónap"])
     sorok = []
     for r in korok[["Kör ID", "Hónap", "Km", "Rakott km", "Üres km",
                     "Kifelé kezdő cím", "Kifelé záró cím", "Nemzetközi (semleges) kezdő cím",
@@ -708,6 +738,13 @@ def ag_km(korok: pd.DataFrame) -> pd.DataFrame:
         if pd.isna(rk) or pd.isna(uk) or abs((rk + uk) - km) > max(5.0, 0.02 * km):
             rk, uk = km, 0.0  # nincs rakott/üres bontás: minden km rakottként oszlik
         sor = {"Kör ID": r[0], "Hónap": r[1]}
+        forras = "becslés címekből, a kör km-ére arányosítva"
+        if (r[0], r[1]) in naplo_km.index and rk > 0:
+            nk = naplo_km.loc[(r[0], r[1])]
+            if abs(float(nk.sum()) - rk) <= 0.03 * rk:
+                rakott = {a: float(nk[a]) for a in AGAK}
+                hiany = False
+                forras = "Fuvarnapló km (rakott) + becsült üres km"
         ossz_r = sum(v or 0.0 for v in rakott.values())
         ossz_u = sum(raves.values())
         for a in AGAK:
@@ -718,8 +755,7 @@ def ag_km(korok: pd.DataFrame) -> pd.DataFrame:
             u_km = uk * (raves[a] / ossz_u if ossz_u > 0 else (rakott[a] or 0.0) / ossz_r)
             sor[f"{a} km"] = r_km + u_km
             sor[f"{a} üres km"] = u_km
-        sor["Ágak km forrás"] = ("nincs becslés (ismeretlen cím)" if hiany or ossz_r <= 0
-                                 else "becslés címekből, a kör km-ére arányosítva")
+        sor["Ágak km forrás"] = "nincs becslés (ismeretlen cím)" if hiany or ossz_r <= 0 else forras
         sorok.append(sor)
     return pd.DataFrame(sorok)
 
@@ -732,7 +768,7 @@ def ag_bontas(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
     """
     if korok.empty:
         return korok.assign(**{f"{a} díj": np.nan for a in AGAK})
-    dijak, kms = ag_dijak(korok, naplo), ag_km(korok)
+    dijak, kms = ag_dijak(korok, naplo), ag_km(korok, naplo)
     uj_oszlop = (set(dijak.columns) | set(kms.columns)) - {"Kör ID", "Hónap"}
     df = korok.drop(columns=[c for c in korok.columns if c in uj_oszlop]) \
         .merge(dijak, on=["Kör ID", "Hónap"], how="left").merge(kms, on=["Kör ID", "Hónap"], how="left")

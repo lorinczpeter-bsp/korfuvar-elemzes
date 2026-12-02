@@ -84,7 +84,7 @@ fordítja; új táblázatnál is ezt használd `st.dataframe` helyett.
 
 ## Export / import bontás
 
-Az ágak díja a Fuvarnaplóból jön (fuvarszám → fuvarfeladat típusa, vállalási díj), a km-e becslés: a címek
+Az ágak díja a Fuvarnaplóból jön (fuvarszám → fuvarfeladat típusa, vállalási díj), a rakott km a Fuvarnapló „Összes km (Pontosított)” oszlopából, ennek hiányában becslés: a címek
 irányítószámának koordinátájából (légvonal × 1,25), a kör tényleges rakott és üres km-ére arányosítva.
 Irányítószám-koordináták: `config/iranyitoszamok.csv.gz`, forrás: [GeoNames](https://www.geonames.org)
 (CC BY 4.0).

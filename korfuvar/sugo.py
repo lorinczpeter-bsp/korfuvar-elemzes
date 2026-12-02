@@ -114,8 +114,9 @@ FEJEZETEK = [
             "km-e, **díj €/km**-e és eredménye, így látszik, melyik ág volt mínuszos (**Mínuszos ág** oszlop).",
             "Az ágak **díja** a Fuvarnaplóból jön, fuvarszám és fuvarfeladat-típus alapján. Fuvarnapló nélkül "
             "az adott hónap körei nem bonthatók (a fül tetején látszik, mely hónapokhoz hiányzik).",
-            "Az ágak **km-e becslés**: a címek irányítószámából légvonal × 1,25, majd a kör tényleges rakott és "
-            "üres km-ére arányosítva. Az import felrakójához vezető üres km az importot terheli.",
+            "Az ágak **rakott km**-e a Fuvarnapló „Összes km (Pontosított)” oszlopából jön; ha hiányzik vagy nem "
+            "egyezik a kör rakott km-ével, a címek irányítószámából becsüljük. Az **üres km** becsléssel oszlik: "
+            "az import felrakójához vezető üres km az importot terheli.",
             "Az **ág eredménye** = ág díja − a kör önköltsége/km × ág km. Az önköltség/km a kör teljes "
             "költsége (futással arányos + fix) osztva a kör km-ével, mindkét ágra ugyanaz.",
             "**Egyéb** ág: harmadik országos, EU körfuvar és egyéb fuvarok, ha vannak a körben.",
