@@ -15,6 +15,11 @@ import streamlit as st
 from korfuvar import data as kd
 from korfuvar import sheets
 from korfuvar import sugo
+# Streamlit Cloud frissítés után a régi korfuvar-modulok a memóriában maradhatnak: ilyenkor újratöltjük őket
+if not hasattr(kd, "fuvarnaplo_adatok") or not hasattr(sugo, "FEJEZETEK"):
+    import importlib
+    for _m in (kd, sheets, sugo):
+        importlib.reload(_m)
 import bsp_guard
 if not hasattr(bsp_guard, 'help_html'):  # Streamlit Cloud frissítés után a régi modul maradhat a memóriában
     import importlib
