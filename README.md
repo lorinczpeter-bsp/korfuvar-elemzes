@@ -10,9 +10,9 @@ streamlit run app.py
 ```
 
 A repó publikus, ezért **üzleti adat nincs benne**. Az appban a „Forrásfájlok és beállítások” résznél
-töltsd fel a havi körfuvar-fájlokat (`korfuvarok_ÉÉÉÉ_HH.xlsx`) és a havi létszámfájlt (`flotta_ÉÉÉÉ.csv`,
-formátum: `config/flotta_minta.csv`). Helyi futtatásnál a fájlok a `data/`, illetve a `config/` mappába is
-tehetők; ezeket a `.gitignore` kizárja a repóból.
+töltsd fel a havi körfuvar-fájlokat (`korfuvarok_ÉÉÉÉ_HH.xlsx`) és a Fuvarnaplót. Helyi futtatásnál a fájlok a
+`data/` mappába is tehetők, a létszám tartaléka pedig `config/flotta_ÉÉÉÉ.csv` lehet (formátum:
+`config/flotta_minta.csv`); ezeket a `.gitignore` kizárja a repóból.
 
 ## Belépés (Bábolna Sped portál)
 
@@ -39,8 +39,8 @@ A `[gcp_service_account]` blokk (lásd lent) a jogosultságtábla olvasásához 
 ## Létszám a Google-táblázatból
 
 Az app automatikusan beolvassa a havi autó- és sofőrlétszámot az „Éves fajlagos fuvarozási mutatók”
-Google-táblázat éves munkalapjaiból (pl. `2026`). Ha nem érhető el, figyelmeztet, és tartalékként a feltöltött
-CSV-t vagy a Szcenárió fülön kézzel beírt értékeket használja. Beállítás a Streamlit Cloudon,
+Google-táblázat éves munkalapjaiból (pl. `2026`), legfeljebb 10 percenként újraolvasva. Ha nem érhető el,
+figyelmeztet; ilyenkor a „Szcenárió és létszám” fülön kézzel írható be (helyi futtatásnál a `config/` CSV a tartalék). Beállítás a Streamlit Cloudon,
 az app **Settings → Secrets** részében (a repóba soha):
 
 ```toml
@@ -70,11 +70,18 @@ Hozzáférés, két lehetőség közül:
 ## Beállítások
 
 - `config/koltseg_besorolas.csv`: melyik költségoszlop fix és melyik futással arányos (csoportokkal).
-- `flotta_ÉÉÉÉ.csv` (nincs a repóban): havi autó- és sofőrlétszám az „Éves fajlagos fuvarozási mutatók” táblázatból.
+- `config/flotta_ÉÉÉÉ.csv` (nincs a repóban, csak helyi futtatáshoz): a létszám tartaléka.
+
+## Gyorsaság
+
+- A fájlok beolvasása, a Fuvarnapló-párosítás és a körök mutatói tárolva maradnak (`st.cache_data`): szűréskor
+  nem számolódnak újra, csak új fájl vagy beállítás esetén.
+- Csak a megnyitott fül tartalma számolódik (`st.tabs(..., on_change="rerun")`, `.open`); ehhez Streamlit 1.68+ kell.
+- Az Excel a letöltés gomb megnyomásakor készül el.
 - **Viszonylatok**: besorolás (nap/kör, km/nap, üres km % is), havi trend viszonylatonként, import-párosítás
   (egy exportcélhoz melyik visszfuvar hozza a legjobb kört).
 - **Partnerek**: megrendelőnként az érintett körök eredménye (egy kör több partnernél is szerepelhet).
-- **Vállalkozói összevetés**: a mindig/többnyire negatív viszonylatok kiadása; max. alvállalkozói díj = átlagos díj/kör − elvárt többlet (alap 50 €/kör). A felszabaduló autót másik export váltja ki.
+- **Vállalkozói összevetés** (a Viszonylatok alfüle): a mindig/többnyire negatív viszonylatok kiadása; max. alvállalkozói díj = átlagos díj/kör − elvárt többlet (alap 50 €/kör). A felszabaduló autót másik export váltja ki.
 
 ## Számformátum
 

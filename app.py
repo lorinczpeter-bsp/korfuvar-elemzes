@@ -56,14 +56,15 @@ def brand():
     [data-testid="stSidebar"],[data-testid="collapsedControl"]{{display:none}}
     .block-container{{padding-top:0;max-width:1360px}}
     h1,h2,h3,h4{{font-family:Montserrat,sans-serif!important;color:{NAVY}}}
-    .topbar{{background:{NAVY};color:#fff;margin:0 calc(50% - 50vw) 24px;padding:0 calc(50vw - 50% + 1rem)}}
+    .topbar{{background:{NAVY};color:#fff;margin:0 calc(50% - 50vw) 16px;padding:0 calc(50vw - 50% + 1rem)}}
     .topbar-in{{min-height:64px;display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px}}
     .topbar img{{height:40px;background:#fff;border-radius:8px;padding:2px}}
     .crumb{{display:flex;align-items:center;gap:10px;font-size:14px}}
     .crumb .apps{{background:rgba(255,255,255,.08);padding:9px 14px;border-radius:10px}}
     .crumb .sep{{color:#7D88A3}} .crumb .cur{{color:{YELLOW};font-weight:600}}
-    .pagehead h1{{margin:0;font-size:28px;letter-spacing:-.01em}}
-    .pagehead p{{margin:4px 0 0;color:{MUTED};font-size:14px}}
+    .pagehead{{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin-bottom:10px}}
+    .pagehead h1{{margin:0;padding:0;font-size:24px;letter-spacing:-.01em}}
+    .pagehead p{{margin:0;color:{MUTED};font-size:14px}}
     .kpi{{background:#fff;border:1px solid {BORDER};border-radius:14px;padding:18px 20px;height:100%;
           display:flex;flex-direction:column;gap:8px}}
     .kpi.dark{{background:{NAVY};border-color:{NAVY};color:#fff}}
@@ -181,8 +182,10 @@ def secret(kulcs, alap=None):
 
 
 @st.cache_data(ttl=600, show_spinner="Létszámadatok lekérése a Google-táblázatból…")
-def flotta_google(url: str, evek: tuple[int, ...], creds: tuple | None) -> pd.DataFrame:
-    return sheets.load_flotta_google(url, list(evek), dict(creds) if creds else None)
+def flotta_google(url: str, evek: tuple[int, ...], creds: tuple | None) -> tuple[pd.DataFrame, str]:
+    """A létszám-táblázat legfeljebb 10 percig tárolva (a „Létszám frissítése” gomb azonnal újraolvassa)."""
+    df = sheets.load_flotta_google(url, list(evek), dict(creds) if creds else None)
+    return df, f"{pd.Timestamp.now(tz='Europe/Budapest'):%Y.%m.%d. %H:%M}"
 
 
 @st.cache_data(show_spinner="Körfuvarok betöltése…")
@@ -207,12 +210,41 @@ def betolt_naplo(files: tuple[tuple[str, bytes], ...]) -> pd.DataFrame | None:
     return n.sort_values("km", na_position="last", key=lambda s: s.isna()).drop_duplicates("fuvar")
 
 
+@st.cache_data(show_spinner="Fuvarnapló összekapcsolása a körökkel…")
+def naplo_kapcsolas(files: tuple, naplo_files: tuple) -> pd.DataFrame:
+    """Megbízók, ágak díja és km-e körönként. Csak új fájl feltöltésekor számol újra."""
+    return kd.fuvarnaplo_adatok(betolt(files), betolt_naplo(naplo_files))
+
+
+@st.cache_data(show_spinner="Mutatók számítása…", max_entries=4)
+def elokeszit(files: tuple, naplo_files: tuple, flotta: pd.DataFrame, cel: dict | None, egyszeri: bool,
+              szint: str) -> tuple[pd.DataFrame, list[str]]:
+    """Minden kör minden számolt mezővel. Csak fájl- vagy beállításváltáskor számol újra, szűréskor nem."""
+    adat = kd.prepare(betolt(files), kd.load_besorolas(), flotta, cel, egyszeri_szures=egyszeri)
+    korok = adat.korok.merge(naplo_kapcsolas(files, naplo_files), on=["Kör ID", "Hónap"], how="left")
+    return kd.set_viszonylat(korok, szint), adat.besorolatlan
+
+
+def letszam(sheet_url: str, evek: tuple[int, ...]) -> tuple[pd.DataFrame, str, str | None]:
+    """Havi létszám: a Google-táblázatból; ha nincs megadva vagy nem érhető el, a config/ mappából
+    (helyi futtatás). Visszaad: tábla, forrás leírása, hibaüzenet."""
+    hiba = None
+    if sheet_url:
+        try:
+            creds = secret("gcp_service_account") or secret("google_service_account")
+            df, mikor = flotta_google(sheet_url, evek, tuple(dict(creds).items()) if creds else None)
+            return df, f"Google-táblázat ({', '.join(map(str, evek))}), lekérve: {mikor}", None
+        except Exception as e:  # noqa: BLE001 – bármilyen hiba esetén jelzünk és tartalékra váltunk
+            hiba = f"{type(e).__name__}: {e}"[:300]
+    df = kd.load_flotta()
+    return df, ("config/ mappa" if len(df) else "nincs létszámadat"), hiba
+
+
 brand()
 USER = require_access("korfuvar")  # Google-belépés + jogosultság a portál táblájából
 st.markdown('<div class="pagehead"><h1>Körfuvar-elemzés</h1>'
             '<p>Visszatérő viszonylatok eredménye EUR/km-ben, tényleges és teljes sofőrállományú szcenárióval</p></div>',
             unsafe_allow_html=True)
-st.write("")
 
 with st.expander("Forrásfájlok és beállítások", expanded=False):
     c1, c2 = st.columns([3, 2])
@@ -230,72 +262,46 @@ with st.expander("Forrásfájlok és beállítások", expanded=False):
     egyszeri = c2.checkbox("Egyszeri, kiugró karbantartás kiszűrése", value=True,
                            help="Ha egy kör karbantartási költsége a medián €/km több mint 3-szorosa és legalább "
                                 "300 €-val több annál, a többletet (pl. nagyjavítás) nem terheljük a körre. "
-                                "A kiszűrt tételek az Adatminőség fülön láthatók.")
+                                "A kiszűrt tételek az Összes fuvar fül alján (Adatminőség) láthatók.")
     sheet_url = c1.text_input("Létszám: „Éves fajlagos fuvarozási mutatók” Google-táblázat hivatkozása",
                               value=secret("flotta_sheet_url", ""),
                               help="Streamlit Cloudon a secrets „flotta_sheet_url” kulcsában tárold, így nem kell beírni.")
     if c1.button("Létszám frissítése a Google-táblázatból"):
         flotta_google.clear()
-        st.session_state.pop("flotta", None)
     naplo_fajlok = c1.file_uploader("Fuvarnapló-export(ok) az export díjához (InnoTMS logbooks_list.xlsx)", type="xlsx",
                                     accept_multiple_files=True,
                                     help="Fuvarszám, fuvarfeladat típusa, vállalási díj és km. Ebből számolja a körök "
                                          "export és import ágának díját és km-ét. Több hónap egyszerre is "
                                          "feltölthető; a hónap eleji körök miatt az előző hónap vége is kell.")
     c1.caption("Forrás: InnoTMS, a „09-24-08 Sped – Új fuvarfeladat – Fuvarnapló” oldalról tölthető le.")
-    flotta_fajl = c1.file_uploader("Tartalék: havi létszám CSV (ha a Google-táblázat nem érhető el)", type="csv",
-                                   help="Formátum: config/flotta_minta.csv. A Szcenárió fülön kézzel is kitölthető.")
     st.caption("Költségbesorolás (fix / futással arányos): config/koltseg_besorolas.csv. "
-               "A havi létszám és a cél-sofőrszám a Szcenárió fülön is állítható.")
+               "A havi létszám és a cél-sofőrszám a „Szcenárió és létszám” fülön kézzel is átírható.")
 
 files = forrasfajlok(feltoltott)
 if not files:
     st.info("Tölts fel legalább egy körfuvar-fájlt, vagy másold őket a data/ mappába.")
     st.stop()
 
-raw = betolt(files)
-besorolas = kd.load_besorolas()
-if flotta_fajl is not None and st.session_state.get("flotta_nev") != flotta_fajl.name:
-    st.session_state["flotta"] = kd.load_flotta(flotta_fajl.getvalue())
-    st.session_state["flotta_nev"] = flotta_fajl.name
-    st.session_state["flotta_forras"] = f"feltöltött fájl ({flotta_fajl.name})"
-
-# Minden új oldalbetöltéskor (új munkamenet) friss létszám a Google-táblázatból
-if "flotta_munkamenet" not in st.session_state:
-    st.session_state["flotta_munkamenet"] = True
-    flotta_google.clear()
-    if not st.session_state.get("flotta_nev"):
-        st.session_state.pop("flotta", None)
-
-flotta_hiba = None
-flotta = st.session_state.get("flotta")
-if flotta is None:
-    evek = tuple(sorted({int(h[:4]) for h in raw["Hónap"].dropna().astype(str) if h[:4].isdigit()}))
-    if sheet_url:
-        try:
-            creds = secret("gcp_service_account") or secret("google_service_account")
-            flotta = flotta_google(sheet_url, evek, tuple(dict(creds).items()) if creds else None)
-            st.session_state["flotta_forras"] = (
-                f"Google-táblázat ({', '.join(map(str, evek))}), lekérve: {pd.Timestamp.now(tz='Europe/Budapest'):%Y.%m.%d. %H:%M}")
-        except Exception as e:  # noqa: BLE001 – bármilyen hiba esetén jelzünk és tartalékra váltunk
-            flotta_hiba = f"{type(e).__name__}: {e}"[:300]
-    if flotta is None:
-        flotta = kd.load_flotta()
-        st.session_state["flotta_forras"] = ("config/ mappa" if len(flotta) else "nincs létszámadat")
-    st.session_state["flotta"] = flotta
-if flotta_hiba:
-    st.warning(f"**A létszám Google-táblázata most nem érhető el**, ezért "
-               f"{'a config/ mappában lévő fájlt használom' if len(flotta) else 'nincs létszámadat (a szcenárió nem módosít)'}. "
-               f"Ok: {flotta_hiba}")
-elif not sheet_url and not st.session_state.get("flotta_nev") and not len(flotta):
-    st.info("Nincs megadva a létszám Google-táblázata (secrets: flotta_sheet_url), és nincs feltöltött létszámfájl.")
-adat = kd.prepare(raw, besorolas, flotta, st.session_state.get("cel"), egyszeri_szures=egyszeri)
+naplo_files = forrasfajlok(naplo_fajlok, "fuvarnaplo_*.xlsx")
 try:
-    naplo = betolt_naplo(forrasfajlok(naplo_fajlok, "fuvarnaplo_*.xlsx"))
+    naplo = betolt_naplo(naplo_files)
     naplo_hiba = None
 except Exception as e:  # noqa: BLE001
-    naplo, naplo_hiba = None, f"{type(e).__name__}: {e}"[:300]
-korok = kd.set_viszonylat(kd.kor_megbizok(kd.export_dij(adat.korok, naplo), naplo), szint)
+    naplo, naplo_hiba, naplo_files = None, f"{type(e).__name__}: {e}"[:300], ()
+
+evek = tuple(sorted({int(h[:4]) for h in betolt(files)["Hónap"].dropna().astype(str) if h[:4].isdigit()}))
+flotta, flotta_forras, flotta_hiba = letszam(sheet_url, evek)
+if st.session_state.get("flotta_kezi") is not None:  # a Szcenárió és létszám fülön kézzel átírt értékek
+    flotta = st.session_state["flotta_kezi"].combine_first(flotta.set_index("honap")).reset_index()
+    flotta_forras += " · kézzel módosítva"
+if flotta_hiba:
+    st.warning(f"**A létszám Google-táblázata most nem érhető el**, ezért "
+               f"{'a config/ mappában lévő fájlt használom' if len(flotta) else 'nincs létszámadat (a szcenárió nem módosít, a Szcenárió és létszám fülön kézzel beírható)'}. "
+               f"Ok: {flotta_hiba}")
+elif not sheet_url and not len(flotta):
+    st.info("Nincs megadva a létszám Google-táblázata (secrets: flotta_sheet_url). "
+            "A havi létszám a „Szcenárió és létszám” fülön kézzel is beírható.")
+korok, besorolatlan = elokeszit(files, naplo_files, flotta, st.session_state.get("cel"), egyszeri, szint)
 honapok = sorted(korok["Hónap"].dropna().unique())
 
 # --------------------------------------------------------------------------- globális szűrősáv
@@ -306,12 +312,14 @@ km_max = float(np.ceil(pk["Km"].max() / 500) * 500) if len(pk) else 10000.0
 DIJ_OPCIOK = [round(x / 100, 2) for x in range(0, int(round(dij_max * 100)) + 1)]
 KM_OPCIOK = [float(x) for x in range(0, int(km_max) + 1, 100)]
 ELVART_OPCIOK = [x / 2 for x in range(0, 61)]
-SZURO_ALAP = {"sz_honap": honapok, "sz_orszag": [], "sz_exp": [], "sz_imp": [], "sz_ism": 1,
+SZURO_ALAP = {"sz_honap": (honapok[0], honapok[-1]), "sz_orszag": [], "sz_exp": [], "sz_imp": [], "sz_ism": 1,
               "sz_dij": (0.0, dij_max), "sz_km": (0.0, km_max), "sz_elvart": 0.0}
 for kulcs, ertek in SZURO_ALAP.items():
     st.session_state.setdefault(kulcs, ertek)
-# ha új adat miatt a tartomány megváltozott, a régi érték ne essen ki belőle
-st.session_state["sz_honap"] = [h for h in st.session_state["sz_honap"] if h in honapok] or honapok
+# ha új adat miatt a hónapok megváltoztak, érvénytelen időszaknál a teljes tartomány
+_hv = st.session_state.get("sz_honap")
+if not (isinstance(_hv, (tuple, list)) and len(_hv) == 2 and all(h in honapok for h in _hv)):
+    st.session_state["sz_honap"] = SZURO_ALAP["sz_honap"]
 
 
 def _illeszt(v, opciok, alap):
@@ -347,7 +355,12 @@ van_naplo = naplo is not None
 nincs_naplo_help = "Ehhez Fuvarnapló kell (Forrásfájlok és beállítások)."
 with st.container(key="szurosav"):
     fa = st.columns([2.6, 1.1, 2, 2])
-    valasztott = fa[0].multiselect("Hónapok", honapok, key="sz_honap")
+    if len(honapok) > 1:
+        h_tol, h_ig = fa[0].select_slider("Időszak (hónap)", honapok, key="sz_honap")
+    else:
+        h_tol = h_ig = honapok[0]
+        fa[0].markdown(f"**Időszak:** {h_tol}")
+    valasztott = [h for h in honapok if h_tol <= h <= h_ig]
     orszag = fa[1].multiselect("Célország", sorted(korok["Célország"].dropna().unique()), key="sz_orszag",
                                placeholder="Mind")
     exp_megb = fa[2].multiselect("Export megbízó", kd.megbizo_lista(korok["Export megbízó"]) if van_naplo else [],
@@ -395,94 +408,96 @@ if p.empty:
     st.warning("A szűrésnek nincs értékelhető köre. A „Szűrők törlése” gombbal visszaállíthatod az alapállapotot.")
     st.stop()
 
-ossz = kd.osszesit(p.assign(_=1), ["_"]).iloc[0]
-k = st.columns(4)
-kpi(k[0], "Eredmény / km (tény)", fmt(ossz["Eredmény / km"]), dark=True,
-    pill=f"{fmt(ossz['Eredmény'], EUR)} összesen",
-    sub=(f"egyszeri karbantartás nélkül (kiszűrve: {fmt(p['Egyszeri karbantartás (kiszűrve)'].sum(), EUR)})"
-         if p["Egyszeri karbantartás (kiszűrve)"].sum() > 0 else ""))
-kpi(k[1], "Eredmény / km teljes sofőrállománnyal", fmt(ossz["Eredmény (szcenárió) / km"]),
-    f"különbség: {fmt(ossz['Eredmény (szcenárió) / km'] - ossz['Eredmény / km'])} · "
-    f"{fmt(ossz['Eredmény (szcenárió)'] - ossz['Eredmény'], EUR)}")
-kpi(k[2], "Bevétel / km", fmt(ossz["Bevétel / km"]),
-    f"futással arányos ktg {fmt(ossz['Futással arányos ktg / km'])} · fix {fmt(ossz['Fix ktg / km'])}")
-kpi(k[3], "Értékelt körök", fmt(ossz['Körök'], "{:,.0f}"),
-    f"{fmt(ossz['Km'], '{:,.0f} km')} · {len(korok) - len(korok[korok['Pénzügyi körben']])} kör kizárva (Adatminőség fül)")
-st.write("")
-
-t_att, t_kor, t_rossz, t_visz, t_ag, t_part, t_vall, t_szc, t_lsz, t_adat = st.tabs(
+# key + on_change: a Streamlit tudja, melyik fül van nyitva, így csak annak a tartalma számolódik
+t_att, t_kor, t_rossz, t_visz, t_ag, t_part, t_szc = st.tabs(
     ["Áttekintés", "Összes fuvar", "Legrosszabb körök", "Viszonylatok", "Export / import", "Partnerek",
-     "Vállalkozói összevetés",
-     "Szcenárió: teljes sofőrállomány", "Létszám", "Adatminőség"])
+     "Szcenárió és létszám"], key="ful", on_change="rerun")
+# a besorolást több fül és az Excel is használja: egyszer számoljuk
+b_all = kd.besorol(p, alap=alap, min_kor=int(min_kor), elvart=elvart)
 
 # --------------------------------------------------------------------------- Áttekintés
-with t_att:
-    h = kd.osszesit(p, ["Hónap"], elvart)
-    c1, c2 = st.columns([3, 2])
-    fig = go.Figure()
-    fig.add_bar(x=h["Hónap"], y=h["Futással arányos ktg / km"], name="Futással arányos ktg", marker_color="#7E93C9")
-    fig.add_bar(x=h["Hónap"], y=h["Fix ktg / km"], name="Fix ktg (tény)", marker_color=NAVY)
-    fig.add_scatter(x=h["Hónap"], y=h["Bevétel / km"], name="Bevétel", mode="lines+markers+text",
-                    line=dict(color="#B54708", width=3), text=[fmt(v, "{:.3f}") for v in h["Bevétel / km"]],
-                    textposition="top center", textfont=dict(color="#B54708"))
-    fig.add_scatter(x=h["Hónap"], y=h["Futással arányos ktg / km"] + h["Fix ktg (szcenárió) / km"],
-                    name="Nullszaldós díj teljes sofőrállománnyal", mode="markers",
-                    marker=dict(symbol="line-ew", size=70, line=dict(width=4, color="#C9A400")))
-    fig.update_layout(barmode="stack", title="Havi fajlagos bevétel és költség (EUR/km)",
-                      yaxis_range=[0, max(h["Bevétel / km"].max(), (h["Futással arányos ktg / km"] + h["Fix ktg / km"]).max()) * 1.15])
-    fig.update_xaxes(type="category")
-    c1.plotly_chart(style_fig(fig, 420), width="stretch")
+if t_att.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_att:
+        ossz = kd.osszesit(p.assign(_=1), ["_"]).iloc[0]
+        k = st.columns(4)
+        kpi(k[0], "Eredmény / km (tény)", fmt(ossz["Eredmény / km"]), dark=True,
+            pill=f"{fmt(ossz['Eredmény'], EUR)} összesen",
+            sub=(f"egyszeri karbantartás nélkül (kiszűrve: {fmt(p['Egyszeri karbantartás (kiszűrve)'].sum(), EUR)})"
+                 if p["Egyszeri karbantartás (kiszűrve)"].sum() > 0 else ""))
+        kpi(k[1], "Eredmény / km teljes sofőrállománnyal", fmt(ossz["Eredmény (szcenárió) / km"]),
+            f"különbség: {fmt(ossz['Eredmény (szcenárió) / km'] - ossz['Eredmény / km'])} · "
+            f"{fmt(ossz['Eredmény (szcenárió)'] - ossz['Eredmény'], EUR)}")
+        kpi(k[2], "Bevétel / km", fmt(ossz["Bevétel / km"]),
+            f"futással arányos ktg {fmt(ossz['Futással arányos ktg / km'])} · fix {fmt(ossz['Fix ktg / km'])}")
+        kpi(k[3], "Értékelt körök", fmt(ossz['Körök'], "{:,.0f}"),
+            f"{fmt(ossz['Km'], '{:,.0f} km')} · {len(korok) - len(korok[korok['Pénzügyi körben']])} kör kizárva (Összes fuvar → Adatminőség)")
+        st.write("")
+        h = kd.osszesit(p, ["Hónap"], elvart)
+        c1, c2 = st.columns([3, 2])
+        fig = go.Figure()
+        fig.add_bar(x=h["Hónap"], y=h["Futással arányos ktg / km"], name="Futással arányos ktg", marker_color="#7E93C9")
+        fig.add_bar(x=h["Hónap"], y=h["Fix ktg / km"], name="Fix ktg (tény)", marker_color=NAVY)
+        fig.add_scatter(x=h["Hónap"], y=h["Bevétel / km"], name="Bevétel", mode="lines+markers",
+                        line=dict(color="#B54708", width=3), hovertemplate="%{x}: %{y:.3f} €/km<extra>Bevétel</extra>")
+        fig.add_scatter(x=h["Hónap"], y=h["Futással arányos ktg / km"] + h["Fix ktg (szcenárió) / km"],
+                        name="Nullszaldós díj teljes sofőrállománnyal", mode="lines",
+                        line=dict(color="#C9A400", width=3, dash="dash", shape="hvh"),
+                        hovertemplate="%{x}: %{y:.3f} €/km<extra>Nullszaldós (szcenárió)</extra>")
+        fig.update_layout(barmode="stack", title="Havi fajlagos bevétel és költség (EUR/km)", hovermode="x unified",
+                          yaxis_range=[0, max(h["Bevétel / km"].max(), (h["Futással arányos ktg / km"] + h["Fix ktg / km"]).max()) * 1.1])
+        fig.update_xaxes(type="category")
+        c1.plotly_chart(style_fig(fig, 420), width="stretch")
 
-    g = [c for c in p.columns if c.startswith("ktg · ")]
-    s = (p[g].sum() / p["Km"].sum()).rename(lambda c: c.replace("ktg · ", "")).sort_values()
-    fig2 = px.bar(s, orientation="h", title="Költségszerkezet (EUR/km, kiválasztott időszak)",
-                  color_discrete_sequence=[NAVY], text=[fmt(v, "{:.3f}") for v in s])
-    fig2.update_traces(textposition="outside", cliponaxis=False)
-    fig2.update_layout(showlegend=False, yaxis_title=None, xaxis_title=None)
-    c2.plotly_chart(style_fig(fig2, 420), width="stretch")
+        g = [c for c in p.columns if c.startswith("ktg · ")]
+        s = (p[g].sum() / p["Km"].sum()).rename(lambda c: c.replace("ktg · ", "")).sort_values()
+        fig2 = px.bar(s, orientation="h", title="Költségszerkezet (EUR/km, kiválasztott időszak)",
+                      color_discrete_sequence=[NAVY], text=[fmt(v, "{:.3f}") for v in s])
+        fig2.update_traces(textposition="outside", cliponaxis=False)
+        fig2.update_layout(showlegend=False, yaxis_title=None, xaxis_title=None,
+                           xaxis_range=[0, float(s.max()) * 1.2 if len(s) else 1])
+        c2.plotly_chart(style_fig(fig2, 420), width="stretch")
 
-    st.markdown(f"#### Díjszint és szükséges díj havonta (elvárt eredmény: {elvart_pct:.1f}%)".replace(".", ","))
-    st.caption("Nullszaldós díj = teljes költség / km. Szükséges díj = nullszaldós díj / (1 − elvárt eredmény %): "
-               "ennyi fajlagos díj kellett volna az elvárt árbevétel-arányos eredményhez. Ha a tényleges díj "
-               "magasabb volt, nincs hiány.")
-    nsz = h[["Hónap", "Bevétel / km", "Árbevétel-arányos eredmény %", "Nullszaldós díj / km",
-             "Szükséges díj / km", "Hiányzó díj / km", "Szükséges díjemelés %",
-             "Szükséges díj / km (szcenárió)", "Hiányzó díj / km (szcenárió)"]]
-    html_table(nsz, {**{c: "{:,.3f}" for c in nsz.columns if c.endswith("/ km") or c.endswith("(szcenárió)")},
-                     "Árbevétel-arányos eredmény %": "{:,.1f}%", "Szükséges díjemelés %": "{:,.1f}%"},
-               {"Bevétel / km": "Tényleges díj €/km", "Árbevétel-arányos eredmény %": "Tény eredmény %",
-                "Nullszaldós díj / km": "Nullszaldós díj €/km", "Szükséges díj / km": "Szükséges díj €/km",
-                "Hiányzó díj / km": "Hiányzó €/km", "Szükséges díjemelés %": "Szükséges emelés",
-                "Szükséges díj / km (szcenárió)": "Szükséges díj €/km teljes sofőrállománnyal",
-                "Hiányzó díj / km (szcenárió)": "Hiányzó €/km teljes sofőrállománnyal"})
-    st.markdown("#### Havi részletek")
-    havi = h[["Hónap", "Körök", "Km", "Bevétel / km", "Futással arányos ktg / km", "Fix ktg / km",
-               "Fedezet / km", "Eredmény / km", "Fix ktg (szcenárió) / km", "Eredmény (szcenárió) / km",
-               "Eredmény", "Eredmény (szcenárió)"]]
-    html_table(havi, {**{c: "{:,.3f}" for c in havi.columns if c.endswith("/ km")},
-                       "Körök": "{:,.0f}", "Km": "{:,.0f}", "Eredmény": EUR, "Eredmény (szcenárió)": EUR},
-               {c: c.replace(" / km", " €/km") for c in havi.columns})
+        st.markdown(f"#### Díjszint és szükséges díj havonta (elvárt eredmény: {elvart_pct:.1f}%)".replace(".", ","))
+        st.caption("Nullszaldós díj = teljes költség / km. Szükséges díj = nullszaldós díj / (1 − elvárt eredmény %): "
+                   "ennyi fajlagos díj kellett volna az elvárt árbevétel-arányos eredményhez. Ha a tényleges díj "
+                   "magasabb volt, nincs hiány.")
+        nsz = h[["Hónap", "Bevétel / km", "Árbevétel-arányos eredmény %", "Nullszaldós díj / km",
+                 "Szükséges díj / km", "Hiányzó díj / km", "Szükséges díjemelés %",
+                 "Szükséges díj / km (szcenárió)", "Hiányzó díj / km (szcenárió)"]]
+        html_table(nsz, {**{c: "{:,.3f}" for c in nsz.columns if c.endswith("/ km") or c.endswith("(szcenárió)")},
+                         "Árbevétel-arányos eredmény %": "{:,.1f}%", "Szükséges díjemelés %": "{:,.1f}%"},
+                   {"Bevétel / km": "Tényleges díj €/km", "Árbevétel-arányos eredmény %": "Tény eredmény %",
+                    "Nullszaldós díj / km": "Nullszaldós díj €/km", "Szükséges díj / km": "Szükséges díj €/km",
+                    "Hiányzó díj / km": "Hiányzó €/km", "Szükséges díjemelés %": "Szükséges emelés",
+                    "Szükséges díj / km (szcenárió)": "Szükséges díj €/km teljes sofőrállománnyal",
+                    "Hiányzó díj / km (szcenárió)": "Hiányzó €/km teljes sofőrállománnyal"})
+        st.markdown("#### Havi részletek")
+        havi = h[["Hónap", "Körök", "Km", "Bevétel / km", "Futással arányos ktg / km", "Fix ktg / km",
+                   "Fedezet / km", "Eredmény / km", "Fix ktg (szcenárió) / km", "Eredmény (szcenárió) / km",
+                   "Eredmény", "Eredmény (szcenárió)"]]
+        html_table(havi, {**{c: "{:,.3f}" for c in havi.columns if c.endswith("/ km")},
+                           "Körök": "{:,.0f}", "Km": "{:,.0f}", "Eredmény": EUR, "Eredmény (szcenárió)": EUR},
+                   {c: c.replace(" / km", " €/km") for c in havi.columns})
 
 # --------------------------------------------------------------------------- Legrosszabb körök
-with t_rossz:
-    o = kd.okok(p, min_kor=int(min_kor))
-    r1, r2 = st.columns([1, 2])
-    n_db = r1.number_input("Hány kör", 5, 50, 10)
-    rang = r2.radio("Rangsor", ["Eredmény (EUR)", "Eredmény / km", "Eltérés a viszonylat átlagától (EUR)"],
-                    horizontal=True)
-    rcol = {"Eredmény (EUR)": "Eredmény", "Eredmény / km": "Eredmény / km",
-            "Eltérés a viszonylat átlagától (EUR)": "Eltérés (EUR)"}[rang]
-    top = o.nsmallest(int(n_db), rcol)
-    st.markdown('<div class="note">Minden kört a <strong>saját viszonylata többi körének</strong> km-súlyozott '
-                'átlagához hasonlít (ha kevés az azonos viszonylatú kör, az összes kör átlagához). '
-                'A hatás oszlopok megmutatják, hány euróval rontotta (−) vagy javította (+) az eredményt az adott '
-                'tétel az átlaghoz képest. Összegük = eltérés az átlagtól.</div>', unsafe_allow_html=True)
-    hat_cols = [c for c in o.columns if c.startswith("Hatás: ")]
-    cols = ["Kör ID", "Hónap", "Viszonylat", "Eredmény", "Eltérés (EUR)", "Fő okok", "Eredmény / km",
-            "bm Eredmény / km", "Bevétel / km", "bm Bevétel / km", "Km", "Napok", "Km / nap", "Rakott km %",
-            "Reláció", "Megbízók", "Egyszeri karbantartás (kiszűrve)"] + hat_cols + ["Összehasonlítás"]
-    with st.expander("Oszlopok jelentése"):
-        st.markdown("""
+if t_rossz.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_rossz:
+        o = kd.okok(p, min_kor=int(min_kor))
+        r1, r2 = st.columns([1, 2])
+        n_db = r1.number_input("Hány kör", 5, 50, 10)
+        rang = r2.radio("Rangsor", ["Eredmény (EUR)", "Eredmény / km", "Eltérés a viszonylat átlagától (EUR)"],
+                        horizontal=True)
+        rcol = {"Eredmény (EUR)": "Eredmény", "Eredmény / km": "Eredmény / km",
+                "Eltérés a viszonylat átlagától (EUR)": "Eltérés (EUR)"}[rang]
+        top = o.nsmallest(int(n_db), rcol)
+        st.caption("Minden kör a saját viszonylata többi körének átlagához mérve; a Hatás oszlopok összege = eltérés "
+                   "az átlagtól. Részletek: Súgó, illetve az Oszlopok jelentése.")
+        hat_cols = [c for c in o.columns if c.startswith("Hatás: ")]
+        cols = ["Kör ID", "Hónap", "Viszonylat", "Eredmény", "Eltérés (EUR)", "Fő okok", "Eredmény / km",
+                "bm Eredmény / km", "Bevétel / km", "bm Bevétel / km", "Km", "Napok", "Km / nap", "Rakott km %",
+                "Reláció", "Megbízók", "Egyszeri karbantartás (kiszűrve)"] + hat_cols + ["Összehasonlítás"]
+        with st.expander("Oszlopok jelentése"):
+            st.markdown("""
 | Oszlop | Jelentés |
 |---|---|
 | **Eredmény** | A kör eredménye: bevétel − futással arányos költség − fix költség (EUR). Az egyszeri, kiugró karbantartás nélkül, ha a szűrés be van kapcsolva. |
@@ -550,433 +565,419 @@ with t_rossz:
         d2.plotly_chart(style_fig(wf, 460), width="stretch")
 
 # --------------------------------------------------------------------------- Viszonylatok
-with t_visz:
-    vb, vtr, vip = st.tabs(["Besorolás", "Trend havonta", "Import-párosítás"])
-    with vb:
-        b = kd.besorol(p, alap=alap, min_kor=int(min_kor), elvart=elvart)
-        st.markdown(f'<div class="note"><strong>{len(b)} visszatérő viszonylat</strong> ({szint.lower()}, '
-                    f'legalább {int(min_kor)} kör). Besorolás alapja: <strong>{alap}</strong>, '
-                    f'a negatív körök aránya szerint.</div>', unsafe_allow_html=True)
-        kc = st.columns(5)
-        for i, kat in enumerate(kd.KATEGORIAK):
-            bb = b[b["Kategória"] == kat]
-            kpi(kc[i], kat, fmt(len(bb), "{:,.0f}"), f"{fmt(bb['Körök'].sum(), '{:,.0f}')} kör · {fmt(bb['Eredmény'].sum(), EUR)}")
-        st.write("")
+if t_visz.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_visz:
+        vb, vtr, vip, t_vall = st.tabs(["Besorolás", "Trend havonta", "Import-párosítás", "Vállalkozói összevetés"],
+                                   key="visz_ful", on_change="rerun")
+        with vb:
+            b = b_all
+            st.markdown(f'<div class="note"><strong>{len(b)} visszatérő viszonylat</strong> ({szint.lower()}, '
+                        f'legalább {int(min_kor)} kör). Besorolás alapja: <strong>{alap}</strong>, '
+                        f'a negatív körök aránya szerint.</div>', unsafe_allow_html=True)
+            kc = st.columns(5)
+            for i, kat in enumerate(kd.KATEGORIAK):
+                bb = b[b["Kategória"] == kat]
+                kpi(kc[i], kat, fmt(len(bb), "{:,.0f}"), f"{fmt(bb['Körök'].sum(), '{:,.0f}')} kör · {fmt(bb['Eredmény'].sum(), EUR)}")
+            st.write("")
 
-        fig = px.scatter(b, x="Fedezet / km", y="Eredmény / km", size="Körök", color="Kategória",
-                         color_discrete_map=KAT_SZIN, category_orders={"Kategória": kd.KATEGORIAK},
-                         hover_name="Viszonylat", size_max=36,
-                         hover_data={"Körök": True, "Negatív körök %": ":.0f", "Bevétel / km": ":.3f",
-                                     "Eredmény (szcenárió) / km": ":.3f", "Javaslat": True},
-                         title="Viszonylatok: fedezet és teljes eredmény (EUR/km)")
-        fig.add_vline(x=0, line_dash="dot", line_color="#9CA3AF")
-        fig.add_hline(y=0, line_dash="dot", line_color="#9CA3AF")
-        st.plotly_chart(style_fig(fig, 460), width="stretch")
-        st.caption("Bal oldalt (negatív fedezet) a futással arányos költséget sem hozza be: vállalkozónak adható. "
-                   "Jobb alsó negyed: fedezetet termel, de a fix költséget nem fedezi; eladásakor a fix költség nálunk marad.")
-
-        kat_szuro = st.multiselect("Kategória", kd.KATEGORIAK, default=kd.KATEGORIAK)
-        bt = b[b["Kategória"].isin(kat_szuro)]
-        cols = ["Viszonylat", "Kategória", "Körök", "Hónapok", "Negatív körök %", "Fedezet negatív %",
-                "Nap / kör", "Km / nap", "Üres km %",
-                "Bevétel / km", "Árbevétel-arányos eredmény %", "Nullszaldós díj / km", "Szükséges díj / km",
-                "Hiányzó díj / km", "Szükséges díjemelés %", "Szükséges díj / km (szcenárió)", "Futással arányos ktg / km", "Fix ktg / km", "Fedezet / km",
-                "Eredmény / km", "Eredmény (szcenárió) / km", "Eredmény", "Javaslat"]
-        tabla(st, bt[cols], hide_index=True, width="stretch", height=460, column_config={
-            **{c: st.column_config.NumberColumn(format="%.3f") for c in cols if c.endswith("/ km")},
-            "Negatív körök %": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100),
-            "Fedezet negatív %": st.column_config.NumberColumn(format="%.0f%%"),
-            "Nap / kör": st.column_config.NumberColumn(format="%.1f", help="Menetlevél szerinti napok átlagosan"),
-            "Km / nap": st.column_config.NumberColumn(format="%.0f", help="Alacsony érték: sok állás / várakozás"),
-            "Üres km %": st.column_config.NumberColumn(format="%.1f%%", help="Üresen futott km aránya (km-súlyozott)"),
-            "Bevétel / km": st.column_config.NumberColumn("Díj / km", format="%.3f"),
-            "Szükséges díjemelés %": st.column_config.NumberColumn(format="%.1f%%"),
-            "Árbevétel-arányos eredmény %": st.column_config.NumberColumn("Eredmény %", format="%.1f%%"),
-            "Eredmény": st.column_config.NumberColumn(format="%.0f €")})
-
-        vis = st.selectbox("Viszonylat körei", b["Viszonylat"], index=None, placeholder="Válassz viszonylatot…")
-        if vis:
-            kk = p[p["Viszonylat"] == vis]
-            tabla(st, kk[["Kör ID", "Hónap", "Reláció", "Megbízók", "Vontatmány", "Kör kezdete dátum",
-                             "Kör vége dátum", "Km", "Bevétel / km", "Fedezet / km", "Eredmény / km",
-                             "Eredmény (szcenárió) / km", "Eredmény"]],
-                         hide_index=True, width="stretch", column_config={
-                             **{c: st.column_config.NumberColumn(format="%.3f") for c in kk.columns if c.endswith("/ km")},
-                             "Km": st.column_config.NumberColumn(format="%.0f"),
-                             "Eredmény": st.column_config.NumberColumn(format="%.0f €"),
-                             "Kör kezdete dátum": st.column_config.DateColumn(format="YYYY.MM.DD"),
-                             "Kör vége dátum": st.column_config.DateColumn(format="YYYY.MM.DD")})
-
-
-    with vtr:
-        tr = kd.trend(p)
-        gyak = p["Viszonylat"].value_counts()
-        gyak = gyak[~gyak.index.astype(str).str.startswith("–")]
-        alap_v = list(gyak[gyak >= int(min_kor)].index[:6])
-        tv = st.multiselect("Viszonylatok", list(gyak.index), default=alap_v, key="trend_v")
-        mut = st.radio("Mutató", ["Eredmény / km", "Bevétel / km", "Fedezet / km", "Eredmény (szcenárió) / km"],
-                       horizontal=True, key="trend_m")
-        tt = tr[tr["Viszonylat"].isin(tv)]
-        if len(tt):
-            fig = px.line(tt, x="Hónap", y=mut, color="Viszonylat", markers=True, hover_data={"Körök": True},
-                          title=f"{mut} havonta (EUR/km)")
+            fig = px.scatter(b, x="Fedezet / km", y="Eredmény / km", size="Körök", color="Kategória",
+                             color_discrete_map=KAT_SZIN, category_orders={"Kategória": kd.KATEGORIAK},
+                             hover_name="Viszonylat", size_max=36,
+                             hover_data={"Körök": True, "Negatív körök %": ":.0f", "Bevétel / km": ":.3f",
+                                         "Eredmény (szcenárió) / km": ":.3f", "Javaslat": True},
+                             title="Viszonylatok: fedezet és teljes eredmény (EUR/km)")
+            fig.add_vline(x=0, line_dash="dot", line_color="#9CA3AF")
             fig.add_hline(y=0, line_dash="dot", line_color="#9CA3AF")
-            fig.update_xaxes(type="category")
-            st.plotly_chart(style_fig(fig, 440), width="stretch")
-            piv = tt.pivot_table(index="Viszonylat", columns="Hónap", values=mut).round(3)
-            piv["Körök"] = tt.groupby("Viszonylat")["Körök"].sum()
-            tabla(st, piv, width="stretch", column_config={
-                c: st.column_config.NumberColumn(format="%.3f") for c in piv.columns if c != "Körök"})
-        st.caption("Egy hónapban kevés kör esetén egyetlen kör is nagyot mozdíthat az értéken; a Körök oszlop mutatja a mintát.")
-    with vip:
-        st.markdown('<div class="note">Egy exportcélhoz (kifelé lerakó) melyik visszfuvar (befelé felrakó telephely) '
-                    'hozza a legjobb kört. A kör teljes eredménye számít, a ki- és visszaút együtt.</div>',
-                    unsafe_allow_html=True)
-        ipd = kd.import_parositas(p, elvart)
-        celok = [v for v in gyak.index if v in set(ipd["Viszonylat"])]
-        cel = st.selectbox("Exportcél", celok, key="ip_cel")
-        it = ipd[ipd["Viszonylat"] == cel].sort_values("Eredmény / km", ascending=False)
-        icol = ["Import felrakó", "Körök", "Km", "Bevétel / km", "Fedezet / km", "Eredmény / km", "Nap / kör",
-                "Km / nap", "Üres km %", "Eredmény"]
-        tabla(st, it[icol], hide_index=True, width="stretch", column_config={
-            **{c: st.column_config.NumberColumn(format="%.3f") for c in icol if c.endswith("/ km")},
+            st.plotly_chart(style_fig(fig, 460), width="stretch")
+            st.caption("Bal oldalt (negatív fedezet) a futással arányos költséget sem hozza be: vállalkozónak adható. "
+                       "Jobb alsó negyed: fedezetet termel, de a fix költséget nem fedezi; eladásakor a fix költség nálunk marad.")
+
+            kat_szuro = st.multiselect("Kategória", kd.KATEGORIAK, default=kd.KATEGORIAK)
+            bt = b[b["Kategória"].isin(kat_szuro)]
+            cols = ["Viszonylat", "Kategória", "Körök", "Hónapok", "Negatív körök %", "Fedezet negatív %",
+                    "Nap / kör", "Km / nap", "Üres km %",
+                    "Bevétel / km", "Árbevétel-arányos eredmény %", "Nullszaldós díj / km", "Szükséges díj / km",
+                    "Hiányzó díj / km", "Szükséges díjemelés %", "Szükséges díj / km (szcenárió)", "Futással arányos ktg / km", "Fix ktg / km", "Fedezet / km",
+                    "Eredmény / km", "Eredmény (szcenárió) / km", "Eredmény", "Javaslat"]
+            tabla(st, bt[cols], hide_index=True, width="stretch", height=460, column_config={
+                **{c: st.column_config.NumberColumn(format="%.3f") for c in cols if c.endswith("/ km")},
+                "Negatív körök %": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100),
+                "Fedezet negatív %": st.column_config.NumberColumn(format="%.0f%%"),
+                "Nap / kör": st.column_config.NumberColumn(format="%.1f", help="Menetlevél szerinti napok átlagosan"),
+                "Km / nap": st.column_config.NumberColumn(format="%.0f", help="Alacsony érték: sok állás / várakozás"),
+                "Üres km %": st.column_config.NumberColumn(format="%.1f%%", help="Üresen futott km aránya (km-súlyozott)"),
+                "Bevétel / km": st.column_config.NumberColumn("Díj / km", format="%.3f"),
+                "Szükséges díjemelés %": st.column_config.NumberColumn(format="%.1f%%"),
+                "Árbevétel-arányos eredmény %": st.column_config.NumberColumn("Eredmény %", format="%.1f%%"),
+                "Eredmény": st.column_config.NumberColumn(format="%.0f €")})
+
+            vis = st.selectbox("Viszonylat körei", b["Viszonylat"], index=None, placeholder="Válassz viszonylatot…")
+            if vis:
+                kk = p[p["Viszonylat"] == vis]
+                tabla(st, kk[["Kör ID", "Hónap", "Reláció", "Megbízók", "Vontatmány", "Kör kezdete dátum",
+                                 "Kör vége dátum", "Km", "Bevétel / km", "Fedezet / km", "Eredmény / km",
+                                 "Eredmény (szcenárió) / km", "Eredmény"]],
+                             hide_index=True, width="stretch", column_config={
+                                 **{c: st.column_config.NumberColumn(format="%.3f") for c in kk.columns if c.endswith("/ km")},
+                                 "Km": st.column_config.NumberColumn(format="%.0f"),
+                                 "Eredmény": st.column_config.NumberColumn(format="%.0f €"),
+                                 "Kör kezdete dátum": st.column_config.DateColumn(format="YYYY.MM.DD"),
+                                 "Kör vége dátum": st.column_config.DateColumn(format="YYYY.MM.DD")})
+
+
+        with vtr:
+            tr = kd.trend(p)
+            gyak = p["Viszonylat"].value_counts()
+            gyak = gyak[~gyak.index.astype(str).str.startswith("–")]
+            alap_v = list(gyak[gyak >= int(min_kor)].index[:6])
+            tv = st.multiselect("Viszonylatok", list(gyak.index), default=alap_v, key="trend_v")
+            mut = st.radio("Mutató", ["Eredmény / km", "Bevétel / km", "Fedezet / km", "Eredmény (szcenárió) / km"],
+                           horizontal=True, key="trend_m")
+            tt = tr[tr["Viszonylat"].isin(tv)]
+            if len(tt):
+                fig = px.line(tt, x="Hónap", y=mut, color="Viszonylat", markers=True, hover_data={"Körök": True},
+                              title=f"{mut} havonta (EUR/km)")
+                fig.add_hline(y=0, line_dash="dot", line_color="#9CA3AF")
+                fig.update_xaxes(type="category")
+                st.plotly_chart(style_fig(fig, 440), width="stretch")
+                piv = tt.pivot_table(index="Viszonylat", columns="Hónap", values=mut).round(3)
+                piv["Körök"] = tt.groupby("Viszonylat")["Körök"].sum()
+                tabla(st, piv, width="stretch", column_config={
+                    c: st.column_config.NumberColumn(format="%.3f") for c in piv.columns if c != "Körök"})
+            st.caption("Egy hónapban kevés kör esetén egyetlen kör is nagyot mozdíthat az értéken; a Körök oszlop mutatja a mintát.")
+        with vip:
+            st.caption("Egy exportcélhoz melyik visszfuvar (import felrakó) hozza a legjobb teljes kört.")
+            ipd = kd.import_parositas(p, elvart)
+            celok = [v for v in gyak.index if v in set(ipd["Viszonylat"])]
+            cel = st.selectbox("Exportcél", celok, key="ip_cel")
+            it = ipd[ipd["Viszonylat"] == cel].sort_values("Eredmény / km", ascending=False)
+            icol = ["Import felrakó", "Körök", "Km", "Bevétel / km", "Fedezet / km", "Eredmény / km", "Nap / kör",
+                    "Km / nap", "Üres km %", "Eredmény"]
+            tabla(st, it[icol], hide_index=True, width="stretch", column_config={
+                **{c: st.column_config.NumberColumn(format="%.3f") for c in icol if c.endswith("/ km")},
+                "Bevétel / km": st.column_config.NumberColumn("Díj / km", format="%.3f"),
+                "Km": st.column_config.NumberColumn(format="%.0f"),
+                "Nap / kör": st.column_config.NumberColumn(format="%.1f"),
+                "Km / nap": st.column_config.NumberColumn(format="%.0f"),
+                "Üres km %": st.column_config.NumberColumn(format="%.1f%%"),
+                "Eredmény": st.column_config.NumberColumn(format="%.0f €")})
+            if len(it):
+                fig = px.bar(it.head(15), x="Eredmény / km", y="Import felrakó", orientation="h",
+                             color=np.where(it.head(15)["Eredmény / km"] >= 0, "pozitív", "negatív"),
+                             color_discrete_map={"pozitív": NAVY, "negatív": "#B54708"},
+                             text=[fmt(v, "{:.3f}") for v in it.head(15)["Eredmény / km"]],
+                             title=f"{cel}: eredmény / km visszfuvaronként")
+                fig.update_layout(showlegend=False, yaxis=dict(autorange="reversed", title=None))
+                st.plotly_chart(style_fig(fig, max(300, 34 * min(len(it), 15) + 120)), width="stretch")
+
+# --------------------------------------------------------------------------- Export / import bontás
+if t_ag.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_ag:
+        st.caption("Körönként az export és az import ág díja, km-e és eredménye (ág díja − a kör önköltsége/km × "
+                   "ág km). Díj és rakott km a Fuvarnaplóból; a km számítását a Súgó írja le.")
+        ab = kd.ag_bontas(p)
+        bonthato = ab[ab["Bontható"]]
+        hianyzo_dij = ab[ab["Ágak díja forrás"].eq("hiányzik a fuvarnaplóból") | ab["Ágak díja forrás"].eq("nincs fuvarnapló")]
+        nincs_km = ab[ab["Ágak km forrás"].astype(str).str.startswith("nincs")]
+        becsult_km = ab[ab["Ágak km forrás"].astype(str).str.startswith("becslés")]
+        st.caption(f"Bontható: {fmt(len(bonthato), '{:,.0f}')} kör a {fmt(len(ab), '{:,.0f}')}-ből. "
+                   + (f"Ágak díja hiányzik (nincs Fuvarnapló): "
+                      + ", ".join(f"{h}: {fmt(n, '{:,.0f}')} kör" for h, n in hianyzo_dij.groupby("Hónap").size().items())
+                      + ". " if len(hianyzo_dij) else "")
+                   + (f"Km nem becsülhető (ismeretlen cím): {fmt(len(nincs_km), '{:,.0f}')} kör. " if len(nincs_km) else "")
+                   + (f"Rakott km címekből becsülve (nincs Fuvarnapló-km): {fmt(len(becsult_km), '{:,.0f}')} kör."
+                      if len(becsult_km) else ""))
+        if bonthato.empty:
+            st.info("Nincs bontható kör. Az ágak díjához tölts fel Fuvarnaplót a kiválasztott hónapokra "
+                    "(Forrásfájlok és beállítások).")
+        else:
+            ossz_ag = kd.ag_osszesit(bonthato.assign(_=1), ["_"]).iloc[0]
+            ak = st.columns(4)
+            kpi(ak[0], "Export díj / km", fmt(ossz_ag["Export díj / km"]),
+                f"eredmény {fmt(ossz_ag['Export eredmény / km'])} · {fmt(ossz_ag['Export eredmény'], EUR)}", dark=True)
+            kpi(ak[1], "Import díj / km", fmt(ossz_ag["Import díj / km"]),
+                f"eredmény {fmt(ossz_ag['Import eredmény / km'])} · {fmt(ossz_ag['Import eredmény'], EUR)}")
+            kpi(ak[2], "Önköltség / km", fmt(ossz_ag["Önköltség / km"]),
+                f"kör díja {fmt(ossz_ag['Kör díj / km'])}")
+            mn = bonthato["Mínuszos ág"].value_counts()
+            kpi(ak[3], "Mínuszos ág (körök)", f"{fmt(mn.get('Import', 0), '{:,.0f}')} import",
+                f"export: {fmt(mn.get('Export', 0), '{:,.0f}')} · mindkettő: {fmt(mn.get('Export és import', 0), '{:,.0f}')}"
+                f" · egyik sem: {fmt(mn.get('Egyik sem', 0), '{:,.0f}')}")
+            st.write("")
+
+            av = kd.ag_osszesit(bonthato, ["Viszonylat"])
+            av = av[~av["Viszonylat"].astype(str).str.startswith("–")]
+            f1, f2 = st.columns([1, 3])
+            av_min = f1.number_input("Legalább ennyi bontható kör", 1, 50, int(min_kor), key="ag_min")
+            ag_szuro = f2.multiselect("Mínuszos ág", ["Export", "Import", "Export és import", "Egyik sem"],
+                                      placeholder="Mind", key="ag_szuro")
+            av = av[av["Körök"] >= av_min]
+            if ag_szuro:
+                av = av[av["Mínuszos ág"].isin(ag_szuro)]
+            if len(av):
+                sz = av.assign(**{"Ág": av["Mínuszos ág"]})
+                fig = px.scatter(sz, x="Export eredmény / km", y="Import eredmény / km", size="Körök", color="Ág",
+                                 hover_name="Viszonylat", size_max=34,
+                                 color_discrete_map={"Export és import": "#B54708", "Import": "#F5A35C",
+                                                     "Export": "#C9A400", "Egyik sem": NAVY},
+                                 hover_data={"Körök": True, "Export díj / km": ":.3f", "Import díj / km": ":.3f",
+                                             "Önköltség / km": ":.3f", "Ág": False},
+                                 title="Viszonylatok: export és import ág eredménye (EUR/km)")
+                fig.add_vline(x=0, line_dash="dot", line_color="#9CA3AF")
+                fig.add_hline(y=0, line_dash="dot", line_color="#9CA3AF")
+                st.plotly_chart(style_fig(fig, 440), width="stretch")
+                st.caption("Bal oldalt az export, lent az import mínuszos (a kör önköltségéhez mérve). "
+                           "Bal alsó negyed: mindkét ág veszteséges.")
+            acol = ["Viszonylat", "Körök", "Mínuszos ág", "Export díj / km", "Import díj / km", "Kör díj / km",
+                    "Önköltség / km", "Export eredmény / km", "Import eredmény / km", "Export km / kör",
+                    "Import km / kör", "Export eredmény", "Import eredmény", "Export negatív %", "Import negatív %"]
+            if av["Egyéb körök"].sum() > 0:
+                acol += ["Egyéb körök", "Egyéb díj / km", "Egyéb eredmény"]
+            tabla(st, av.sort_values("Eredmény")[acol], hide_index=True, width="stretch", height=460, column_config={
+                **{c: st.column_config.NumberColumn(format="%.3f") for c in acol if c.endswith("/ km")},
+                **{c: st.column_config.NumberColumn(format="%.0f") for c in acol if c.endswith("km / kör")},
+                **{c: st.column_config.NumberColumn(format="%.0f €") for c in acol if c.endswith("eredmény")},
+                **{c: st.column_config.NumberColumn(format="%.0f%%", help="Az ág hány körben volt mínuszos")
+                   for c in acol if c.endswith("negatív %")},
+                "Kör díj / km": st.column_config.NumberColumn("Teljes kör díj / km", format="%.3f"),
+                "Önköltség / km": st.column_config.NumberColumn(
+                    format="%.3f", help="A kör teljes költsége / km (futással arányos + fix); mindkét ág ezzel számol"),
+                "Export km / kör": st.column_config.NumberColumn(format="%.0f", help="Rakott km a Fuvarnaplóból (vagy becslés)"),
+                "Import km / kör": st.column_config.NumberColumn(
+                    format="%.0f", help="Rakott km + az import felrakójához vezető (becsült) üres km")})
+
+            st.markdown("#### Körök export és import ágai")
+            av_lista = list(av.sort_values("Körök", ascending=False)["Viszonylat"])
+            ag_vis = st.selectbox("Viszonylat", av_lista, index=None, placeholder="Minden viszonylat", key="ag_vis")
+            kk = bonthato if ag_vis is None else bonthato[bonthato["Viszonylat"] == ag_vis]
+            kcol = ["Kör ID", "Hónap", "Viszonylat", "Export megbízó", "Import megbízó", "Mínuszos ág",
+                    "Export díj", "Export km", "Export díj / km", "Import díj", "Import km", "Import üres km",
+                    "Import díj / km", "Önköltség / km", "Export eredmény", "Import eredmény", "Egyéb díj", "Egyéb km",
+                    "Eredmény", "Ágak díja forrás", "Ágak km forrás"]
+            tabla(st, kk.sort_values("Eredmény")[kcol], hide_index=True, width="stretch", height=460, column_config={
+                **{c: st.column_config.NumberColumn(format="%.3f") for c in kcol if c.endswith("/ km")},
+                **{c: st.column_config.NumberColumn(format="%.0f") for c in kcol if c.endswith(" km") and "/" not in c},
+                **{c: st.column_config.NumberColumn(format="%.0f €") for c in kcol
+                   if c.endswith("díj") or c.endswith("eredmény") or c == "Eredmény"},
+                "Import üres km": st.column_config.NumberColumn(format="%.0f", help="Üres rávezetés az import felrakójához"),
+                "Eredmény": st.column_config.NumberColumn("Kör eredménye", format="%.0f €")})
+
+# --------------------------------------------------------------------------- Partnerek
+if t_part.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_part:
+        st.caption("Megrendelőnként azok a körök, amelyekben a partner szerepel. Egy kör több partnernél is "
+                   "megjelenhet, ezért az összegek nem adhatók össze.")
+        pa = kd.partnerek(p, elvart)
+        min_p = st.number_input("Legalább ennyi kör", 1, 50, 3, key="part_min")
+        pa = pa[pa["Körök"] >= min_p].sort_values("Eredmény / km")
+        pcol = ["Partner", "Körök", "Hónapok", "Km", "Negatív körök %", "Bevétel / km", "Fedezet / km",
+                "Eredmény / km", "Szükséges díj / km", "Hiányzó díj / km", "Nap / kör", "Km / nap", "Üres km %",
+                "Eredmény"]
+        tabla(st, pa[pcol], hide_index=True, width="stretch", height=520, column_config={
+            **{c: st.column_config.NumberColumn(format="%.3f") for c in pcol if c.endswith("/ km")},
             "Bevétel / km": st.column_config.NumberColumn("Díj / km", format="%.3f"),
+            "Negatív körök %": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100),
             "Km": st.column_config.NumberColumn(format="%.0f"),
             "Nap / kör": st.column_config.NumberColumn(format="%.1f"),
             "Km / nap": st.column_config.NumberColumn(format="%.0f"),
             "Üres km %": st.column_config.NumberColumn(format="%.1f%%"),
-            "Eredmény": st.column_config.NumberColumn(format="%.0f €")})
-        if len(it):
-            fig = px.bar(it.head(15), x="Eredmény / km", y="Import felrakó", orientation="h",
-                         color=np.where(it.head(15)["Eredmény / km"] >= 0, "pozitív", "negatív"),
-                         color_discrete_map={"pozitív": NAVY, "negatív": "#B54708"},
-                         text=[fmt(v, "{:.3f}") for v in it.head(15)["Eredmény / km"]],
-                         title=f"{cel}: eredmény / km visszfuvaronként")
-            fig.update_layout(showlegend=False, yaxis=dict(autorange="reversed", title=None))
-            st.plotly_chart(style_fig(fig, max(300, 34 * min(len(it), 15) + 120)), width="stretch")
-
-# --------------------------------------------------------------------------- Export / import bontás
-with t_ag:
-    st.markdown('<div class="note">Körönként külön az <strong>export</strong> és a hozzá tartozó <strong>import</strong> '
-                'ág: díja és rakott km-e (Fuvarnapló, fuvarszám alapján), fajlagos díja (€/km) és eredménye. Az ág eredménye = '
-                'ág díja − a kör önköltsége/km × ág km-e, így látszik, melyik ág volt mínuszos. A rakott km a '
-                'Fuvarnapló „Összes km (Pontosított)” oszlopából jön; ha ez hiányzik vagy nem egyezik a kör rakott '
-                'km-ével, a címek irányítószámából becsüljük. Az üres km-et becsléssel osztjuk: az import '
-                'felrakójához vezető üres km az importot terheli. <strong>Egyéb</strong>: harmadik '
-                'országos, EU körfuvar és egyéb fuvarok.</div>', unsafe_allow_html=True)
-    ab = kd.ag_bontas(p, naplo)
-    bonthato = ab[ab["Bontható"]]
-    hianyzo_dij = ab[ab["Ágak díja forrás"].eq("hiányzik a fuvarnaplóból") | ab["Ágak díja forrás"].eq("nincs fuvarnapló")]
-    nincs_km = ab[ab["Ágak km forrás"].astype(str).str.startswith("nincs")]
-    becsult_km = ab[ab["Ágak km forrás"].astype(str).str.startswith("becslés")]
-    st.caption(f"Bontható: {fmt(len(bonthato), '{:,.0f}')} kör a {fmt(len(ab), '{:,.0f}')}-ből. "
-               + (f"Ágak díja hiányzik (nincs Fuvarnapló): "
-                  + ", ".join(f"{h}: {fmt(n, '{:,.0f}')} kör" for h, n in hianyzo_dij.groupby("Hónap").size().items())
-                  + ". " if len(hianyzo_dij) else "")
-               + (f"Km nem becsülhető (ismeretlen cím): {fmt(len(nincs_km), '{:,.0f}')} kör. " if len(nincs_km) else "")
-               + (f"Rakott km címekből becsülve (nincs Fuvarnapló-km): {fmt(len(becsult_km), '{:,.0f}')} kör."
-                  if len(becsult_km) else ""))
-    if bonthato.empty:
-        st.info("Nincs bontható kör. Az ágak díjához tölts fel Fuvarnaplót a kiválasztott hónapokra "
-                "(Forrásfájlok és beállítások).")
-    else:
-        ossz_ag = kd.ag_osszesit(bonthato.assign(_=1), ["_"]).iloc[0]
-        ak = st.columns(4)
-        kpi(ak[0], "Export díj / km", fmt(ossz_ag["Export díj / km"]),
-            f"eredmény {fmt(ossz_ag['Export eredmény / km'])} · {fmt(ossz_ag['Export eredmény'], EUR)}", dark=True)
-        kpi(ak[1], "Import díj / km", fmt(ossz_ag["Import díj / km"]),
-            f"eredmény {fmt(ossz_ag['Import eredmény / km'])} · {fmt(ossz_ag['Import eredmény'], EUR)}")
-        kpi(ak[2], "Önköltség / km", fmt(ossz_ag["Önköltség / km"]),
-            f"kör díja {fmt(ossz_ag['Kör díj / km'])}")
-        mn = bonthato["Mínuszos ág"].value_counts()
-        kpi(ak[3], "Mínuszos ág (körök)", f"{fmt(mn.get('Import', 0), '{:,.0f}')} import",
-            f"export: {fmt(mn.get('Export', 0), '{:,.0f}')} · mindkettő: {fmt(mn.get('Export és import', 0), '{:,.0f}')}"
-            f" · egyik sem: {fmt(mn.get('Egyik sem', 0), '{:,.0f}')}")
-        st.write("")
-
-        av = kd.ag_osszesit(bonthato, ["Viszonylat"])
-        av = av[~av["Viszonylat"].astype(str).str.startswith("–")]
-        f1, f2 = st.columns([1, 3])
-        av_min = f1.number_input("Legalább ennyi bontható kör", 1, 50, int(min_kor), key="ag_min")
-        ag_szuro = f2.multiselect("Mínuszos ág", ["Export", "Import", "Export és import", "Egyik sem"],
-                                  placeholder="Mind", key="ag_szuro")
-        av = av[av["Körök"] >= av_min]
-        if ag_szuro:
-            av = av[av["Mínuszos ág"].isin(ag_szuro)]
-        if len(av):
-            sz = av.assign(**{"Ág": av["Mínuszos ág"]})
-            fig = px.scatter(sz, x="Export eredmény / km", y="Import eredmény / km", size="Körök", color="Ág",
-                             hover_name="Viszonylat", size_max=34,
-                             color_discrete_map={"Export és import": "#B54708", "Import": "#F5A35C",
-                                                 "Export": "#C9A400", "Egyik sem": NAVY},
-                             hover_data={"Körök": True, "Export díj / km": ":.3f", "Import díj / km": ":.3f",
-                                         "Önköltség / km": ":.3f", "Ág": False},
-                             title="Viszonylatok: export és import ág eredménye (EUR/km)")
-            fig.add_vline(x=0, line_dash="dot", line_color="#9CA3AF")
-            fig.add_hline(y=0, line_dash="dot", line_color="#9CA3AF")
-            st.plotly_chart(style_fig(fig, 440), width="stretch")
-            st.caption("Bal oldalt az export, lent az import mínuszos (a kör önköltségéhez mérve). "
-                       "Bal alsó negyed: mindkét ág veszteséges.")
-        acol = ["Viszonylat", "Körök", "Mínuszos ág", "Export díj / km", "Import díj / km", "Kör díj / km",
-                "Önköltség / km", "Export eredmény / km", "Import eredmény / km", "Export km / kör",
-                "Import km / kör", "Export eredmény", "Import eredmény", "Export negatív %", "Import negatív %"]
-        if av["Egyéb körök"].sum() > 0:
-            acol += ["Egyéb körök", "Egyéb díj / km", "Egyéb eredmény"]
-        tabla(st, av.sort_values("Eredmény")[acol], hide_index=True, width="stretch", height=460, column_config={
-            **{c: st.column_config.NumberColumn(format="%.3f") for c in acol if c.endswith("/ km")},
-            **{c: st.column_config.NumberColumn(format="%.0f") for c in acol if c.endswith("km / kör")},
-            **{c: st.column_config.NumberColumn(format="%.0f €") for c in acol if c.endswith("eredmény")},
-            **{c: st.column_config.NumberColumn(format="%.0f%%", help="Az ág hány körben volt mínuszos")
-               for c in acol if c.endswith("negatív %")},
-            "Kör díj / km": st.column_config.NumberColumn("Teljes kör díj / km", format="%.3f"),
-            "Önköltség / km": st.column_config.NumberColumn(
-                format="%.3f", help="A kör teljes költsége / km (futással arányos + fix); mindkét ág ezzel számol"),
-            "Export km / kör": st.column_config.NumberColumn(format="%.0f", help="Rakott km a Fuvarnaplóból (vagy becslés)"),
-            "Import km / kör": st.column_config.NumberColumn(
-                format="%.0f", help="Rakott km + az import felrakójához vezető (becsült) üres km")})
-
-        st.markdown("#### Körök export és import ágai")
-        av_lista = list(av.sort_values("Körök", ascending=False)["Viszonylat"])
-        ag_vis = st.selectbox("Viszonylat", av_lista, index=None, placeholder="Minden viszonylat", key="ag_vis")
-        kk = bonthato if ag_vis is None else bonthato[bonthato["Viszonylat"] == ag_vis]
-        kcol = ["Kör ID", "Hónap", "Viszonylat", "Export megbízó", "Import megbízó", "Mínuszos ág",
-                "Export díj", "Export km", "Export díj / km", "Import díj", "Import km", "Import üres km",
-                "Import díj / km", "Önköltség / km", "Export eredmény", "Import eredmény", "Egyéb díj", "Egyéb km",
-                "Eredmény", "Ágak díja forrás", "Ágak km forrás"]
-        tabla(st, kk.sort_values("Eredmény")[kcol], hide_index=True, width="stretch", height=460, column_config={
-            **{c: st.column_config.NumberColumn(format="%.3f") for c in kcol if c.endswith("/ km")},
-            **{c: st.column_config.NumberColumn(format="%.0f") for c in kcol if c.endswith(" km") and "/" not in c},
-            **{c: st.column_config.NumberColumn(format="%.0f €") for c in kcol
-               if c.endswith("díj") or c.endswith("eredmény") or c == "Eredmény"},
-            "Import üres km": st.column_config.NumberColumn(format="%.0f", help="Üres rávezetés az import felrakójához"),
-            "Eredmény": st.column_config.NumberColumn("Kör eredménye", format="%.0f €")})
-
-# --------------------------------------------------------------------------- Partnerek
-with t_part:
-    st.markdown('<div class="note">Megrendelőnként azok a körök, amelyekben a partner szerepel. Mivel egy körben '
-                'több megrendelő is lehet (export és import), egy kör több partnernél is megjelenik, így az '
-                'összegek nem adhatók össze. A kör szintű bevétel nem bontható partnerekre.</div>',
-                unsafe_allow_html=True)
-    pa = kd.partnerek(p, elvart)
-    min_p = st.number_input("Legalább ennyi kör", 1, 50, 3, key="part_min")
-    pa = pa[pa["Körök"] >= min_p].sort_values("Eredmény / km")
-    pcol = ["Partner", "Körök", "Hónapok", "Km", "Negatív körök %", "Bevétel / km", "Fedezet / km",
-            "Eredmény / km", "Szükséges díj / km", "Hiányzó díj / km", "Nap / kör", "Km / nap", "Üres km %",
-            "Eredmény"]
-    tabla(st, pa[pcol], hide_index=True, width="stretch", height=520, column_config={
-        **{c: st.column_config.NumberColumn(format="%.3f") for c in pcol if c.endswith("/ km")},
-        "Bevétel / km": st.column_config.NumberColumn("Díj / km", format="%.3f"),
-        "Negatív körök %": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100),
-        "Km": st.column_config.NumberColumn(format="%.0f"),
-        "Nap / kör": st.column_config.NumberColumn(format="%.1f"),
-        "Km / nap": st.column_config.NumberColumn(format="%.0f"),
-        "Üres km %": st.column_config.NumberColumn(format="%.1f%%"),
-        "Eredmény": st.column_config.NumberColumn("Eredmény (érintett körök)", format="%.0f €")})
+            "Eredmény": st.column_config.NumberColumn("Eredmény (érintett körök)", format="%.0f €")})
 
 # --------------------------------------------------------------------------- Vállalkozói összevetés
-with t_vall:
-    st.markdown('<div class="note">A szerződéses, kiutalt fuvarokat el kell vállalni. Mivel több az export, mint az '
-                'import, a felszabaduló saját autót másik fuvar váltja ki, így a fix költség nem marad parlagon. '
-                'A <strong>mindig vagy többnyire negatív</strong> viszonylatoknál <strong>csak az exportot</strong> '
-                'adjuk ki alvállalkozónak, akkor is, ha kis többlet marad rajta: a cél, hogy minden fuvar pluszos '
-                'legyen. <strong>Max. alvállalkozói díj = az export fuvar díja − elvárt többlet</strong>. '
-                'Az export díja a Fuvarnaplóból jön, fuvarszám alapján.</div>', unsafe_allow_html=True)
-    if naplo_hiba:
-        st.warning(f"A Fuvarnapló nem olvasható be: {naplo_hiba}")
-    elif naplo is None:
-        st.info("Az export díjához tölts fel Fuvarnapló-exportot (InnoTMS logbooks_list.xlsx) a "
-                "„Forrásfájlok és beállítások” részben.")
-    ismert = int(p["Export díj"].gt(0).sum())
-    hianyzo = p[p["Export díj forrás"].eq("hiányzik a fuvarnaplóból")]
-    if naplo is not None:
-        hh = hianyzo.groupby("Hónap").size()
-        st.caption(f"Export díj ismert: {fmt(ismert, '{:,.0f}')} kör a {fmt(len(p), '{:,.0f}')}-ből. Hiányzik a fuvarnaplóból: "
-                   + (", ".join(f"{h}: {n} kör" for h, n in hh.items()) or "egy sem")
-                   + ". Ezekhez a hónapokhoz (és az előző hónap végéhez) tölts fel Fuvarnaplót.")
-    tobblet = st.number_input("Elvárt többlet kiadásnál (EUR / export)", 0, 1000, 50, 10)
-    bv = kd.vallalkozoi(p, kd.besorol(p, alap=alap, min_kor=int(min_kor), elvart=elvart), float(tobblet))
-    ki = bv[bv["Javaslat"] == "Kiadni"]
-    vk = st.columns(3)
-    kpi(vk[0], "Kiadásra javasolt", f"{fmt(len(ki), '{:,.0f}')} viszonylat", f"{fmt(ki['Körök'].sum(), '{:,.0f}')} kör", dark=True)
-    kpi(vk[1], "Saját eredményük most", fmt(ki["Eredmény"].sum(), EUR), "a teljes körökön, a vizsgált időszakban")
-    kpi(vk[2], "Export díj ismert", f"{int((ki['Export díjas körök'] > 0).sum())} / {len(ki)} viszonylat",
-        f"{fmt(ki['Export díjas körök'].sum(), '{:,.0f}')} kör export díja a Fuvarnaplóból")
-    st.write("")
-    vcol = ["Viszonylat", "Javaslat", "Kategória", "Körök", "Saját eredmény / kör", "Díj / kör",
-            "Export díjas körök", "Export díj / kör", "Export díj aránya %", "Max. alvállalkozói díj / export",
-            "Km / kör"]
-    tabla(st, bv[vcol], hide_index=True, width="stretch", height=560, column_config={
-        "Km / kör": st.column_config.NumberColumn("Km / kör (teljes kör)", format="%.0f"),
-        "Díj / kör": st.column_config.NumberColumn("Teljes kör díja", format="%.0f €"),
-        "Saját eredmény / kör": st.column_config.NumberColumn("Saját eredmény / kör", format="%.0f €",
-                                                              help="A teljes kör eredménye saját autóval"),
-        "Export díjas körök": st.column_config.NumberColumn(help="Ennyi körnél ismert az export díja a Fuvarnaplóból"),
-        "Export díj / kör": st.column_config.NumberColumn("Export díja", format="%.0f €",
-                                                          help="Átlagos export fuvardíj (megbízói díj) körönként"),
-        "Export díj aránya %": st.column_config.NumberColumn("Export a kör díjából", format="%.0f%%"),
-        "Max. alvállalkozói díj / export": st.column_config.NumberColumn(
-            format="%.0f €", help="Export díja − elvárt többlet: legfeljebb ennyit fizethetünk az alvállalkozónak")})
-    if naplo is not None:
-        with st.expander("Körök export díjjal"):
-            tabla(st, p[["Kör ID", "Hónap", "Viszonylat", "Megbízók", "Fuvarszámok", "Bevétel", "Export díj",
-                            "Import és egyéb díj", "Export díj forrás", "Eredmény"]],
-                         hide_index=True, width="stretch", column_config={
-                             c: st.column_config.NumberColumn(format="%.0f €")
-                             for c in ["Bevétel", "Export díj", "Import és egyéb díj", "Eredmény"]})
-
-# --------------------------------------------------------------------------- Szcenárió
-with t_szc:
-    st.markdown('<div class="note">A fix költségek (amortizáció, biztosítás, általános) a forrásban járművenként és '
-                'havonta a <strong>megtett km arányában</strong> oszlanak a körökre. Ha minden autóra lett volna sofőr, '
-                'ugyanaz a havi fix költség több km-re oszlott volna. A szcenárió ezért a fix költséget '
-                '<strong>tény sofőrszám / cél sofőrszám</strong> arányban csökkenti; a futással arányos költség és a '
-                'bevétel/km változatlan.</div>', unsafe_allow_html=True)
-    fl = pd.DataFrame({"honap": honapok}).merge(flotta, on="honap", how="left")
-    fl["nemz_gjmu"] = fl["nemz_gjmu"].fillna(70)
-    if fl["nemz_gkv"].isna().any():
-        st.warning("Néhány hónapnál hiányzik a tényleges sofőrszám, ott a szcenárió nem módosít. "
-                   "Töltsd fel a létszámfájlt, vagy írd be a táblázatba, majd számold újra.")
-    fl["cel_sofor"] = fl["honap"].map(lambda m: (st.session_state.get("cel") or {}).get(m)) \
-        .fillna(fl["nemz_gjmu"])
-    szerk = st.data_editor(
-        fl[["honap", "nemz_gjmu", "nemz_gkv", "cel_sofor", "atl_ledolg_nap", "km_per_ledolg_nap",
-            "szabadsag_nap", "tappenz_nap"]],
-        hide_index=True, width="stretch", disabled=["honap"],
-        column_config={"honap": "Hónap", "nemz_gjmu": "Nemz. autó (db)", "nemz_gkv": "Nemz. sofőr (tény)",
-                       "cel_sofor": st.column_config.NumberColumn("Cél sofőrszám", help="Alapból = autók száma"),
-                       "atl_ledolg_nap": "Átl. ledolg. nap", "km_per_ledolg_nap": "Km / ledolg. nap",
-                       "szabadsag_nap": "Szabadság (nap)", "tappenz_nap": "Táppénz (nap)"})
-    if st.button("Szcenárió újraszámítása", type="primary"):
-        st.session_state["cel"] = dict(zip(szerk["honap"], szerk["cel_sofor"]))
-        modositott = szerk.drop(columns=["cel_sofor"]).set_index("honap")
-        st.session_state["flotta"] = modositott.combine_first(flotta.set_index("honap")).reset_index()
-        st.session_state["flotta_forras"] = st.session_state.get("flotta_forras", "") + " · kézzel módosítva"
-        st.rerun()
-
-    h = kd.osszesit(p, ["Hónap"])
-    hh = h.melt(id_vars="Hónap", value_vars=["Eredmény / km", "Eredmény (szcenárió) / km"],
-                var_name="Változat", value_name="EUR/km")
-    hh["Változat"] = hh["Változat"].map({"Eredmény / km": "Tény", "Eredmény (szcenárió) / km": "Teljes sofőrállomány"})
-    fig = px.bar(hh, x="Hónap", y="EUR/km", color="Változat", barmode="group",
-                 color_discrete_map={"Tény": NAVY, "Teljes sofőrállomány": YELLOW},
-                 text=[fmt(v, "{:.3f}") for v in hh["EUR/km"]], title="Eredmény / km: tény és teljes sofőrállomány")
-    fig.update_xaxes(type="category")
-    st.plotly_chart(style_fig(fig, 380), width="stretch")
-    st.caption("Korlát: a teljesen álló autók fix költsége nem szerepel a körfuvar-fájlokban, így a tényleges "
-               "fix költségteher ennél nagyobb lehet. Ehhez járművenkénti havi fix költség kell.")
-
-# --------------------------------------------------------------------------- Létszám
-with t_lsz:
-    st.caption(f"Forrás: {st.session_state.get('flotta_forras', '–')}")
-    if not len(flotta) or "nemz_gkv" not in flotta:
-        st.info("Nincs létszámadat.")
-    else:
-        fl = flotta.sort_values("honap").copy()
-        fl["Hiányzó sofőr"] = (fl["nemz_gjmu"] - fl["nemz_gkv"]).clip(lower=0)
-        fl["Lefedettség %"] = fl["nemz_gkv"] / fl["nemz_gjmu"] * 100
-        u = fl.iloc[-1]
-        lk = st.columns(4)
-        kpi(lk[0], f"Nemzetközi sofőr · {u['honap']}", fmt(u["nemz_gkv"], "{:,.1f}"),
-            f"{fmt(u['nemz_gjmu'], '{:,.0f}')} autóra", dark=True)
-        kpi(lk[1], "Hiányzó sofőr", fmt(u["Hiányzó sofőr"], "{:,.1f}"), f"lefedettség {fmt(u['Lefedettség %'], '{:,.1f}')}%")
-        kpi(lk[2], "Átlag hiány az időszakban", fmt(fl["Hiányzó sofőr"].mean(), "{:,.1f}"),
-            f"{fl['honap'].iloc[0]} – {fl['honap'].iloc[-1]}")
-        if "km_per_ledolg_nap" in fl:
-            kpi(lk[3], "Km / ledolgozott nap", fmt(u.get("km_per_ledolg_nap"), "{:,.0f}"), "utolsó hónap")
+if t_visz.open and t_vall.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_vall:
+        st.caption("Mindig vagy többnyire negatív viszonylatoknál csak az exportot adjuk ki. Max. alvállalkozói díj "
+                   "= az export díja (Fuvarnapló) − elvárt többlet. A háttér a Súgóban.")
+        if naplo_hiba:
+            st.warning(f"A Fuvarnapló nem olvasható be: {naplo_hiba}")
+        elif naplo is None:
+            st.info("Az export díjához tölts fel Fuvarnapló-exportot (InnoTMS logbooks_list.xlsx) a "
+                    "„Forrásfájlok és beállítások” részben.")
+        ismert = int(p["Export díj"].gt(0).sum())
+        hianyzo = p[p["Ágak díja forrás"].eq("hiányzik a fuvarnaplóból")]
+        if naplo is not None:
+            hh = hianyzo.groupby("Hónap").size()
+            st.caption(f"Export díj ismert: {fmt(ismert, '{:,.0f}')} kör a {fmt(len(p), '{:,.0f}')}-ből. Hiányzik a fuvarnaplóból: "
+                       + (", ".join(f"{h}: {n} kör" for h, n in hh.items()) or "egy sem")
+                       + ". Ezekhez a hónapokhoz (és az előző hónap végéhez) tölts fel Fuvarnaplót.")
+        tobblet = st.number_input("Elvárt többlet kiadásnál (EUR / export)", 0, 1000, 50, 10)
+        bv = kd.vallalkozoi(p, b_all, float(tobblet))
+        ki = bv[bv["Javaslat"] == "Kiadni"]
+        vk = st.columns(3)
+        kpi(vk[0], "Kiadásra javasolt", f"{fmt(len(ki), '{:,.0f}')} viszonylat", f"{fmt(ki['Körök'].sum(), '{:,.0f}')} kör", dark=True)
+        kpi(vk[1], "Saját eredményük most", fmt(ki["Eredmény"].sum(), EUR), "a teljes körökön, a vizsgált időszakban")
+        kpi(vk[2], "Export díj ismert", f"{int((ki['Export díjas körök'] > 0).sum())} / {len(ki)} viszonylat",
+            f"{fmt(ki['Export díjas körök'].sum(), '{:,.0f}')} kör export díja a Fuvarnaplóból")
         st.write("")
-        l1, l2 = st.columns(2)
-        fig = go.Figure()
-        fig.add_bar(x=fl["honap"], y=fl["Hiányzó sofőr"], name="Hiányzó sofőr", marker_color="#F5A35C",
-                    text=[fmt(v, "{:.1f}") for v in fl["Hiányzó sofőr"]], textposition="outside")
-        fig.add_scatter(x=fl["honap"], y=fl["nemz_gjmu"], name="Nemzetközi autó", mode="lines",
-                        line=dict(color="#9CA3AF", dash="dash", width=2))
-        fig.add_scatter(x=fl["honap"], y=fl["nemz_gkv"], name="Nemzetközi sofőr", mode="lines+markers",
-                        line=dict(color=NAVY, width=3))
-        fig.update_layout(title="Autók és sofőrök havonta",
-                          yaxis=dict(title="fő / db", rangemode="tozero"))
-        fig.update_xaxes(type="category")
-        l1.plotly_chart(style_fig(fig, 380), width="stretch")
-        if {"szabadsag_nap", "tappenz_nap"} <= set(fl.columns):
-            fig2 = go.Figure()
-            fig2.add_bar(x=fl["honap"], y=fl["szabadsag_nap"], name="Szabadság (nap)", marker_color="#7E93C9")
-            fig2.add_bar(x=fl["honap"], y=fl["tappenz_nap"], name="Táppénz (nap)", marker_color="#B54708")
-            fig2.update_layout(barmode="stack", title="Távollét havonta (nap)")
+        vcol = ["Viszonylat", "Javaslat", "Kategória", "Körök", "Saját eredmény / kör", "Díj / kör",
+                "Export díjas körök", "Export díj / kör", "Export díj aránya %", "Max. alvállalkozói díj / export",
+                "Km / kör"]
+        tabla(st, bv[vcol], hide_index=True, width="stretch", height=560, column_config={
+            "Km / kör": st.column_config.NumberColumn("Km / kör (teljes kör)", format="%.0f"),
+            "Díj / kör": st.column_config.NumberColumn("Teljes kör díja", format="%.0f €"),
+            "Saját eredmény / kör": st.column_config.NumberColumn("Saját eredmény / kör", format="%.0f €",
+                                                                  help="A teljes kör eredménye saját autóval"),
+            "Export díjas körök": st.column_config.NumberColumn(help="Ennyi körnél ismert az export díja a Fuvarnaplóból"),
+            "Export díj / kör": st.column_config.NumberColumn("Export díja", format="%.0f €",
+                                                              help="Átlagos export fuvardíj (megbízói díj) körönként"),
+            "Export díj aránya %": st.column_config.NumberColumn("Export a kör díjából", format="%.0f%%"),
+            "Max. alvállalkozói díj / export": st.column_config.NumberColumn(
+                format="%.0f €", help="Export díja − elvárt többlet: legfeljebb ennyit fizethetünk az alvállalkozónak")})
+        if naplo is not None:
+            with st.expander("Körök export díjjal"):
+                tabla(st, p[["Kör ID", "Hónap", "Viszonylat", "Megbízók", "Fuvarszámok", "Bevétel", "Export díj",
+                                "Import és egyéb díj", "Ágak díja forrás", "Eredmény"]],
+                             hide_index=True, width="stretch", column_config={
+                                 c: st.column_config.NumberColumn(format="%.0f €")
+                                 for c in ["Bevétel", "Export díj", "Import és egyéb díj", "Eredmény"]})
+
+# --------------------------------------------------------------------------- Szcenárió és létszám
+if t_szc.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_szc:
+        st.caption("A fix költség a forrásban jármű-havonta km-arányosan oszlik a körökre. Ha minden autóra lett volna "
+                   "sofőr, ugyanaz a fix költség több km-re jutott volna, ezért a szcenárió a fix költséget "
+                   "tény sofőrszám / cél sofőrszám arányban csökkenti. "
+                   f"Létszám forrása: {flotta_forras}.")
+        if len(flotta) and "nemz_gkv" in flotta and flotta["nemz_gkv"].notna().any():
+            fl = flotta.sort_values("honap").copy()
+            fl["Hiányzó sofőr"] = (fl["nemz_gjmu"] - fl["nemz_gkv"]).clip(lower=0)
+            fl["Lefedettség %"] = fl["nemz_gkv"] / fl["nemz_gjmu"] * 100
+            u = fl.dropna(subset=["nemz_gkv"]).iloc[-1]
+            lk = st.columns(4)
+            kpi(lk[0], f"Nemzetközi sofőr · {u['honap']}", fmt(u["nemz_gkv"], "{:,.1f}"),
+                f"{fmt(u['nemz_gjmu'], '{:,.0f}')} autóra", dark=True)
+            kpi(lk[1], "Hiányzó sofőr", fmt(u["Hiányzó sofőr"], "{:,.1f}"), f"lefedettség {fmt(u['Lefedettség %'], '{:,.1f}')}%")
+            kpi(lk[2], "Átlag hiány az időszakban", fmt(fl["Hiányzó sofőr"].mean(), "{:,.1f}"),
+                f"{fl['honap'].iloc[0]} – {fl['honap'].iloc[-1]}")
+            kpi(lk[3], "Eredmény / km teljes sofőrállománnyal",
+                fmt(kd.osszesit(p.assign(_=1), ["_"]).iloc[0]["Eredmény (szcenárió) / km"]), "a szűrt körökön")
+            st.write("")
+            l1, l2 = st.columns(2)
+            fig = go.Figure()
+            fig.add_bar(x=fl["honap"], y=fl["Hiányzó sofőr"], name="Hiányzó sofőr", marker_color="#F5A35C",
+                        text=[fmt(v, "{:.1f}") for v in fl["Hiányzó sofőr"]], textposition="outside", cliponaxis=False)
+            fig.add_scatter(x=fl["honap"], y=fl["nemz_gjmu"], name="Nemzetközi autó", mode="lines",
+                            line=dict(color="#9CA3AF", dash="dash", width=2))
+            fig.add_scatter(x=fl["honap"], y=fl["nemz_gkv"], name="Nemzetközi sofőr", mode="lines+markers",
+                            line=dict(color=NAVY, width=3))
+            fig.update_layout(title="Autók és sofőrök havonta", yaxis=dict(title="fő / db", rangemode="tozero"))
+            fig.update_xaxes(type="category")
+            l1.plotly_chart(style_fig(fig, 360), width="stretch")
+            h = kd.osszesit(p, ["Hónap"])
+            hh = h.melt(id_vars="Hónap", value_vars=["Eredmény / km", "Eredmény (szcenárió) / km"],
+                        var_name="Változat", value_name="EUR/km")
+            hh["Változat"] = hh["Változat"].map({"Eredmény / km": "Tény", "Eredmény (szcenárió) / km": "Teljes sofőrállomány"})
+            fig2 = px.bar(hh, x="Hónap", y="EUR/km", color="Változat", barmode="group",
+                          color_discrete_map={"Tény": NAVY, "Teljes sofőrállomány": YELLOW},
+                          title="Eredmény / km: tény és teljes sofőrállomány")
+            fig2.update_traces(hovertemplate="%{x}: %{y:.3f} €/km")
             fig2.update_xaxes(type="category")
-            l2.plotly_chart(style_fig(fig2, 380), width="stretch")
-        tabla(st, fl, hide_index=True, width="stretch", column_config={
-            "honap": "Hónap", "nemz_gjmu": "Nemz. autó", "belf_gjmu": "Belf. autó", "nemz_gkv": "Nemz. sofőr",
-            "belf_gkv": "Belf. sofőr", "atl_ledolg_nap": "Átl. ledolg. nap", "km_per_ledolg_nap": "Km / ledolg. nap",
-            "szabadsag_nap": "Szabadság", "tappenz_nap": "Táppénz", "havi_nemz_km": "Havi nemz. km",
-            "nemz_futas_per_gkv": "Nemz. km / sofőr", "fajl_arbevetel_eur_km": "Árbevétel €/km (könyvelés)",
-            "Lefedettség %": st.column_config.NumberColumn(format="%.1f%%"),
-            "Hiányzó sofőr": st.column_config.NumberColumn(format="%.1f")})
+            l2.plotly_chart(style_fig(fig2, 360), width="stretch")
+        else:
+            st.info("Nincs létszámadat: a szcenárió nem módosít. Az alábbi táblázatban kézzel beírható.")
+
+        st.markdown("#### Havi létszám és cél sofőrszám")
+        oszl = ["nemz_gjmu", "nemz_gkv", "atl_ledolg_nap", "km_per_ledolg_nap", "szabadsag_nap", "tappenz_nap"]
+        fl = pd.DataFrame({"honap": honapok}).merge(flotta, on="honap", how="left")
+        for c in oszl:
+            if c not in fl:
+                fl[c] = np.nan
+        fl["nemz_gjmu"] = fl["nemz_gjmu"].fillna(70)
+        fl["cel_sofor"] = fl["honap"].map(lambda m: (st.session_state.get("cel") or {}).get(m)).fillna(fl["nemz_gjmu"])
+        szerk = st.data_editor(
+            fl[["honap", "nemz_gjmu", "nemz_gkv", "cel_sofor"] + oszl[2:]],
+            hide_index=True, width="stretch", disabled=["honap"],
+            column_config={"honap": "Hónap", "nemz_gjmu": "Nemz. autó (db)", "nemz_gkv": "Nemz. sofőr (tény)",
+                           "cel_sofor": st.column_config.NumberColumn("Cél sofőrszám", help="Alapból = autók száma"),
+                           "atl_ledolg_nap": "Átl. ledolg. nap", "km_per_ledolg_nap": "Km / ledolg. nap",
+                           "szabadsag_nap": "Szabadság (nap)", "tappenz_nap": "Táppénz (nap)"})
+        g1, g2, _ = st.columns([1.3, 1.3, 3])
+        if g1.button("Szcenárió újraszámítása", type="primary", width="stretch",
+                     help="A táblázatban átírt értékekkel számol újra minden fülön."):
+            st.session_state["cel"] = dict(zip(szerk["honap"], szerk["cel_sofor"]))
+            st.session_state["flotta_kezi"] = szerk.drop(columns=["cel_sofor"]).set_index("honap")
+            st.rerun()
+        if st.session_state.get("flotta_kezi") is not None or st.session_state.get("cel"):
+            if g2.button("Kézi módosítások törlése", width="stretch"):
+                st.session_state.pop("flotta_kezi", None)
+                st.session_state.pop("cel", None)
+                st.rerun()
+        st.caption("Korlát: a teljesen álló autók fix költsége nem szerepel a körfuvar-fájlokban, így a tényleges "
+                   "fix költségteher ennél nagyobb lehet. Ehhez járművenkénti havi fix költség kell.")
 
 # --------------------------------------------------------------------------- Összes fuvar
-with t_kor:
-    st.caption("Minden kör soronként, a felső szűrősáv szerint. Az oszlopfejlécre kattintva rendezhető; "
-               "az Excel a szűrt köröket tartalmazza.")
-    cols = ["Kör ID", "Hónap", "Kör kezdete dátum", "Kör vége dátum", "Viszonylat", "Régiópár", "Reláció",
-            "Célország", "Export megbízó", "Import megbízó", "Fuvarszámok", "Vontatmány", "Státusz",
-            "Km", "Rakott km %", "Bevétel", "Futással arányos ktg", "Fix ktg", "Fedezet", "Eredmény",
-            "Bevétel / km", "Fedezet / km", "Eredmény / km", "Eredmény (szcenárió) / km", "Export díj"]
-    keres = st.text_input("Keresés (viszonylat, megbízó, rendszám, fuvarszám)",
-                          placeholder="pl. DE65, HARTMANN, AEBY409, 15410")
-    kt = p[cols]
-    if keres:
-        m = kt[["Viszonylat", "Reláció", "Export megbízó", "Import megbízó", "Vontatmány", "Fuvarszámok"]] \
-            .astype(str) \
-            .apply(lambda s: s.str.contains(keres, case=False, regex=False)).any(axis=1)
-        kt = kt[m]
-    tabla(st, kt, hide_index=True, width="stretch", height=560, column_config={
-        **{c: st.column_config.NumberColumn(format="%.3f") for c in cols if c.endswith("/ km")},
-        **{c: st.column_config.NumberColumn(format="%.0f €") for c in
-           ["Bevétel", "Futással arányos ktg", "Fix ktg", "Fedezet", "Eredmény", "Export díj"]},
-        "Km": st.column_config.NumberColumn(format="%.0f"),
-        "Rakott km %": st.column_config.NumberColumn(format="%.1f%%"),
-        "Kör kezdete dátum": st.column_config.DateColumn("Kezdete", format="YYYY.MM.DD"),
-        "Kör vége dátum": st.column_config.DateColumn("Vége", format="YYYY.MM.DD")})
-    st.caption(f"{fmt(len(kt), '{:,.0f}')} kör látszik.")
-
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as xw:
-        kd.besorol(p, alap=alap, min_kor=int(min_kor), elvart=elvart).to_excel(xw, sheet_name="Viszonylatok", index=False)
-        kd.osszesit(p, ["Hónap"], elvart).to_excel(xw, sheet_name="Havi összesítő", index=False)
-        kt.to_excel(xw, sheet_name="Összes fuvar (szűrt)", index=False)
-        ab_x = kd.ag_bontas(p, naplo)
-        kd.ag_osszesit(ab_x, ["Viszonylat"]).to_excel(xw, sheet_name="Export-import viszonylatok", index=False)
-        ab_x[ab_x["Bontható"]][["Kör ID", "Hónap", "Viszonylat", "Mínuszos ág"] + [
-            f"{a} {m}" for a in kd.AGAK for m in ["díj", "km", "díj / km", "eredmény"]] + ["Önköltség / km"]] \
-            .to_excel(xw, sheet_name="Export-import körök", index=False)
-        oo = kd.okok(p, min_kor=int(min_kor)).nsmallest(50, "Eredmény")
-        oo[["Kör ID", "Hónap", "Viszonylat", "Reláció", "Megbízók", "Km", "Napok", "Eredmény", "Eredmény / km",
-            "bm Eredmény / km", "Eltérés (EUR)", "Fő okok"] + [c for c in oo.columns if c.startswith("Hatás: ")]] \
-            .to_excel(xw, sheet_name="Legrosszabb körök", index=False)
-    st.download_button("Excel letöltése", buf.getvalue(), "korfuvar_elemzes.xlsx",
-                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-
-# --------------------------------------------------------------------------- Adatminőség
-with t_adat:
-    c1, c2 = st.columns(2)
-    st_tab = korok.groupby(["Hónap", "Státusz"]).size().unstack(fill_value=0)
-    c1.markdown("#### Körök státusz szerint")
-    tabla(c1, st_tab, width="stretch")
-    c1.caption("Pénzügyi kimutatásban: Teljes kör + Részleges / hibás. Kizárva: hiányos költségadat "
-               "(hiányzó előző havi költségfájl), időszak határán csonkolt (a következő hónapban záruló) "
-               "és futásadat nélküli körök.")
-    c2.markdown("#### Költségoszlopok besorolása")
-    tabla(c2, besorolas, hide_index=True, width="stretch", height=360)
-    if adat.besorolatlan:
-        c2.warning("Besorolás nélküli költségoszlop (fixként számolva): " + ", ".join(adat.besorolatlan))
-    st.markdown("#### Kiszűrt egyszeri karbantartás")
-    ek = korok[korok["Egyszeri karbantartás (kiszűrve)"] > 0][
-        ["Kör ID", "Hónap", "Viszonylat", "Vontatmány", "Km", "Egyszeri karbantartás (kiszűrve)", "ktg · Karbantartás"]]
-    if len(ek):
-        tabla(st, ek, hide_index=True, width="stretch", column_config={
+if t_kor.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_kor:
+        st.caption("Minden kör soronként, a felső szűrősáv szerint. Az oszlopfejlécre kattintva rendezhető; "
+                   "az Excel a szűrt köröket tartalmazza.")
+        cols = ["Kör ID", "Hónap", "Kör kezdete dátum", "Kör vége dátum", "Viszonylat", "Régiópár", "Reláció",
+                "Célország", "Export megbízó", "Import megbízó", "Fuvarszámok", "Vontatmány", "Státusz",
+                "Km", "Rakott km %", "Bevétel", "Futással arányos ktg", "Fix ktg", "Fedezet", "Eredmény",
+                "Bevétel / km", "Fedezet / km", "Eredmény / km", "Eredmény (szcenárió) / km", "Export díj"]
+        keres = st.text_input("Keresés (viszonylat, megbízó, rendszám, fuvarszám)",
+                              placeholder="pl. DE65, HARTMANN, AEBY409, 15410")
+        kt = p[cols]
+        if keres:
+            m = kt[["Viszonylat", "Reláció", "Export megbízó", "Import megbízó", "Vontatmány", "Fuvarszámok"]] \
+                .astype(str) \
+                .apply(lambda s: s.str.contains(keres, case=False, regex=False)).any(axis=1)
+            kt = kt[m]
+        tabla(st, kt, hide_index=True, width="stretch", height=560, column_config={
+            **{c: st.column_config.NumberColumn(format="%.3f") for c in cols if c.endswith("/ km")},
+            **{c: st.column_config.NumberColumn(format="%.0f €") for c in
+               ["Bevétel", "Futással arányos ktg", "Fix ktg", "Fedezet", "Eredmény", "Export díj"]},
             "Km": st.column_config.NumberColumn(format="%.0f"),
-            "Egyszeri karbantartás (kiszűrve)": st.column_config.NumberColumn(format="%.0f €"),
-            "ktg · Karbantartás": st.column_config.NumberColumn("Bent hagyott karbantartás", format="%.0f €")})
-    else:
-        st.caption("Nincs kiszűrt tétel (vagy a szűrés ki van kapcsolva).")
-    st.markdown("#### Kizárt körök")
-    kiz = korok[~korok["Pénzügyi körben"]][["Kör ID", "Hónap", "Státusz", "Reláció", "Megbízók", "Magyarázat"]]
-    tabla(st, kiz, hide_index=True, width="stretch", height=320)
+            "Rakott km %": st.column_config.NumberColumn(format="%.1f%%"),
+            "Kör kezdete dátum": st.column_config.DateColumn("Kezdete", format="YYYY.MM.DD"),
+            "Kör vége dátum": st.column_config.DateColumn("Vége", format="YYYY.MM.DD")})
+        st.caption(f"{fmt(len(kt), '{:,.0f}')} kör látszik.")
+
+        def excel_fajl(kt=kt) -> bytes:
+            """Csak a letöltés gomb megnyomásakor készül el (nem minden kattintásnál)."""
+            buf = io.BytesIO()
+            with pd.ExcelWriter(buf, engine="openpyxl") as xw:
+                b_all.to_excel(xw, sheet_name="Viszonylatok", index=False)
+                kd.osszesit(p, ["Hónap"], elvart).to_excel(xw, sheet_name="Havi összesítő", index=False)
+                kt.to_excel(xw, sheet_name="Összes fuvar (szűrt)", index=False)
+                ab_x = kd.ag_bontas(p)
+                kd.ag_osszesit(ab_x, ["Viszonylat"]).to_excel(xw, sheet_name="Export-import viszonylatok", index=False)
+                ab_x[ab_x["Bontható"]][["Kör ID", "Hónap", "Viszonylat", "Mínuszos ág"] + [
+                    f"{a} {m}" for a in kd.AGAK for m in ["díj", "km", "díj / km", "eredmény"]] + ["Önköltség / km"]] \
+                    .to_excel(xw, sheet_name="Export-import körök", index=False)
+                oo = kd.okok(p, min_kor=int(min_kor)).nsmallest(50, "Eredmény")
+                oo[["Kör ID", "Hónap", "Viszonylat", "Reláció", "Megbízók", "Km", "Napok", "Eredmény", "Eredmény / km",
+                    "bm Eredmény / km", "Eltérés (EUR)", "Fő okok"] + [c for c in oo.columns if c.startswith("Hatás: ")]] \
+                    .to_excel(xw, sheet_name="Legrosszabb körök", index=False)
+            return buf.getvalue()
+
+        st.download_button("Excel letöltése", excel_fajl, "korfuvar_elemzes.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+# --------------------------------------------------------------------------- Adatminőség (Összes fuvar alján)
+if t_kor.open:  # csak a megnyitott fül számol (gyorsabb)
+    with t_kor:
+        with st.expander("Adatminőség: kizárt körök, kiszűrt karbantartás, költségbesorolás"):
+            c1, c2 = st.columns(2)
+            st_tab = korok.groupby(["Hónap", "Státusz"]).size().unstack(fill_value=0)
+            c1.markdown("#### Körök státusz szerint")
+            tabla(c1, st_tab, width="stretch")
+            c1.caption("Pénzügyi kimutatásban: Teljes kör + Részleges / hibás. Kizárva: hiányos költségadat "
+                       "(hiányzó előző havi költségfájl), időszak határán csonkolt (a következő hónapban záruló) "
+                       "és futásadat nélküli körök.")
+            c2.markdown("#### Költségoszlopok besorolása")
+            tabla(c2, kd.load_besorolas(), hide_index=True, width="stretch", height=360)
+            if besorolatlan:
+                c2.warning("Besorolás nélküli költségoszlop (fixként számolva): " + ", ".join(besorolatlan))
+            st.markdown("#### Kiszűrt egyszeri karbantartás")
+            ek = korok[korok["Egyszeri karbantartás (kiszűrve)"] > 0][
+                ["Kör ID", "Hónap", "Viszonylat", "Vontatmány", "Km", "Egyszeri karbantartás (kiszűrve)", "ktg · Karbantartás"]]
+            if len(ek):
+                tabla(st, ek, hide_index=True, width="stretch", column_config={
+                    "Km": st.column_config.NumberColumn(format="%.0f"),
+                    "Egyszeri karbantartás (kiszűrve)": st.column_config.NumberColumn(format="%.0f €"),
+                    "ktg · Karbantartás": st.column_config.NumberColumn("Bent hagyott karbantartás", format="%.0f €")})
+            else:
+                st.caption("Nincs kiszűrt tétel (vagy a szűrés ki van kapcsolva).")
+            st.markdown("#### Kizárt körök")
+            kiz = korok[~korok["Pénzügyi körben"]][["Kör ID", "Hónap", "Státusz", "Reláció", "Megbízók", "Magyarázat"]]
+            tabla(st, kiz, hide_index=True, width="stretch", height=320)
