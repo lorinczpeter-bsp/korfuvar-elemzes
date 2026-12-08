@@ -19,8 +19,8 @@ FEJEZETEK = [
             "A **szűrősávban** válaszd ki a hónapokat, országot, megbízót; a szűrés minden fülre érvényes.",
             "Az **Áttekintés** fülön nézd meg a havi díjszintet és költséget, majd a **Viszonylatok** és a "
             "**Legrosszabb körök** fülön keresd meg, hol vész el a pénz.",
-            "A **Vállalkozói összevetés** fül adja a kiadási javaslatot; az **Összes fuvar** fülről Excelbe "
-            "menthető a szűrt lista.",
+            "A **Viszonylatok → Vállalkozói összevetés** adja a kiadási javaslatot; az **Összes fuvar** fülről "
+            "Excelbe menthető a szűrt lista.",
         ],
     },
     {
@@ -45,31 +45,33 @@ FEJEZETEK = [
             "**Körfuvar-fájlok**: egy vagy több havi xlsx. Ha egy kör két fájlban is szerepel, egyszer számít.",
             "**Fuvarnapló-export** (InnoTMS logbooks_list.xlsx): az export szakasz díjához és a megbízókhoz kell. "
             "A hónap eleji körök miatt az előző hónap végét is tartalmazza.",
-            "**Létszám**: a „Fajlagos fuvarozási mutatók” Google-táblázatból jön; a **Létszám frissítése** gomb "
-            "újraolvassa. Ha nem érhető el, CSV tölthető fel tartaléknak.",
+            "**Létszám**: a „Fajlagos fuvarozási mutatók” Google-táblázatból jön (legfeljebb 10 percenként "
+            "olvassa újra); a **Létszám frissítése** gomb azonnal újraolvassa. Ha nem érhető el, a "
+            "**Szcenárió és létszám** fülön kézzel írható be.",
             "**Viszonylat =**: export célállomás, cél régió, célország vagy régiópár. **Besorolás alapja**: eredmény, fedezet vagy "
             "szcenárió szerinti eredmény döntse el, negatív-e egy kör.",
             "**Egyszeri, kiugró karbantartás kiszűrése** (alapból be): a medián többszörösét elérő nagyjavítást "
-            "nem terheli a körre. A kiszűrt tételek az Adatminőség fülön látszanak.",
+            "nem terheli a körre. A kiszűrt tételek az Összes fuvar fül alján, az Adatminőség részben látszanak.",
         ],
     },
     {
         "cim": "Szűrősáv és fő mutatók",
         "tipus": "minden fülre",
         "pontok": [
-            "**Hónapok, Célország, Export / Import megbízó**: a megbízók csak Fuvarnaplóval szűrhetők.",
+            "**Időszak**: a csúszka két végével állítható a kezdő és a záró hónap.",
+            "**Célország, Export / Import megbízó**: a megbízók csak Fuvarnaplóval szűrhetők.",
             "**Visszatérő viszonylat, min. kör**: csak a legalább ennyiszer futott viszonylatok körei maradnak.",
             "**Fajlagos díj** és **Km-tartomány** csúszkák; **Elvárt eredmény (% árbevétel)**: 0 = nullszaldó, "
             "ebből számol minden „szükséges díj” oszlop.",
             "**Szűrők törlése**: mindent alapállapotba tesz. A sáv alatti sor mutatja, hány kör felel meg.",
-            "A négy **kártya**: eredmény/km (tény), eredmény/km teljes sofőrállománnyal, bevétel/km a "
-            "költségbontással, és az értékelt körök száma.",
         ],
     },
     {
         "cim": "Áttekintés",
         "tipus": "fül",
         "pontok": [
+            "Felül négy **kártya**: eredmény/km (tény), eredmény/km teljes sofőrállománnyal, bevétel/km a "
+            "költségbontással, és az értékelt körök száma.",
             "Havi **bevétel és költség EUR/km** oszlopdiagram, a teljes sofőrállományú nullszaldós díjjal.",
             "**Költségszerkezet**: melyik költségsor mennyi EUR/km a kiválasztott időszakban.",
             "**Díjszint és szükséges díj havonta**: mennyi díj hiányzott km-enként az elvárt eredményhez.",
@@ -82,7 +84,10 @@ FEJEZETEK = [
         "pontok": [
             "Minden szűrt kör soronként, az oszlopfejlécre kattintva rendezhető.",
             "**Keresés** viszonylatra, megbízóra, rendszámra vagy fuvarszámra (pl. DE65, AEBY409, 15410).",
-            "**Excel letöltése**: a szűrt körök táblázata xlsx-ben.",
+            "**Excel letöltése**: a szűrt körök és az összesítők xlsx-ben (a gomb megnyomásakor készül el).",
+            "Alul az **Adatminőség** lenyíló: körök státusz szerint havonta (mi került a kimutatásba, mi lett "
+            "kizárva), a költségoszlopok fix / futással arányos besorolása, a kiszűrt egyszeri karbantartások "
+            "és a kizárt körök listája.",
         ],
     },
     {
@@ -98,12 +103,13 @@ FEJEZETEK = [
     },
     {
         "cim": "Viszonylatok",
-        "tipus": "fül, 3 alfül",
+        "tipus": "fül, 4 alfül",
         "pontok": [
             "**Besorolás**: a visszatérő viszonylatok 5 kategóriában (mindig negatív … mindig pozitív), "
             "fedezet–eredmény pontdiagramon és táblázatban, javaslattal. Egy viszonylat köreit is lenyithatod.",
             "**Trend havonta**: kiválasztott viszonylatok eredménye, díja vagy fedezete hónapról hónapra.",
             "**Import-párosítás**: egy exportcélhoz melyik visszfuvar hozza a legjobb teljes kört.",
+            "**Vállalkozói összevetés**: a kiadási javaslat (lásd lent).",
         ],
     },
     {
@@ -133,7 +139,7 @@ FEJEZETEK = [
     },
     {
         "cim": "Vállalkozói összevetés",
-        "tipus": "fül",
+        "tipus": "a Viszonylatok alfüle",
         "pontok": [
             "A **mindig vagy többnyire negatív** viszonylatoknál **csak az exportot** javasolja kiadni "
             "alvállalkozónak (a felszabaduló autót más fuvar váltja ki).",
@@ -144,32 +150,15 @@ FEJEZETEK = [
         ],
     },
     {
-        "cim": "Szcenárió: teljes sofőrállomány",
+        "cim": "Szcenárió és létszám",
         "tipus": "fül",
         "pontok": [
             "A fix költség km-arányosan oszlik a körökre; ha minden autóra lett volna sofőr, több km-re oszlott "
             "volna. Ezért a fix költséget **tény sofőrszám / cél sofőrszám** arányban csökkenti.",
+            "Kártyák és diagramok: sofőrök és autók havonta, hiányzó sofőr, eredmény/km tényleges és teljes "
+            "sofőrállománnyal. Fent látszik a létszám forrása (Google-táblázat és lekérés ideje, vagy kézi módosítás).",
             "A táblázatban havonta átírható a **cél sofőrszám** (alapból = autók száma) és a tény adatok; a "
-            "**Szcenárió újraszámítása** gomb minden fülre érvényesíti.",
-            "Diagram: eredmény/km tényleges és teljes sofőrállománnyal, havonta.",
-        ],
-    },
-    {
-        "cim": "Létszám",
-        "tipus": "fül",
-        "pontok": [
-            "Autók és sofőrök száma havonta, szabadság és táppénz napok, ledolgozott napok és km.",
-            "Fent látszik a forrás (Google-táblázat és lekérés ideje, feltöltött fájl vagy kézi módosítás).",
-        ],
-    },
-    {
-        "cim": "Adatminőség",
-        "tipus": "fül",
-        "pontok": [
-            "**Körök státusz szerint** havonta: mi került a pénzügyi kimutatásba és mi lett kizárva (hiányos "
-            "költség, időszak határán csonkolt, futásadat nélküli kör).",
-            "**Költségoszlopok besorolása**: melyik költség fix és melyik futással arányos.",
-            "A **kiszűrt egyszeri karbantartások** és a **kizárt körök** listája.",
+            "**Szcenárió újraszámítása** gomb minden fülre érvényesíti, a **Kézi módosítások törlése** visszaállítja.",
         ],
     },
 ]

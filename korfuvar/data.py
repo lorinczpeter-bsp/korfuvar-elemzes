@@ -473,54 +473,44 @@ def read_fuvarnaplo(src, nev: str | None = None) -> pd.DataFrame:
     return o.drop_duplicates("fuvar")
 
 
-def export_dij(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
-    """Körönként az export szakasz díja a Fuvarnaplóból (fuvarszám alapján).
+def kor_fuvarok(korok: pd.DataFrame, naplo: pd.DataFrame) -> pd.DataFrame:
+    """Kör × fuvar párosítás a Fuvarnaplóval: a kör „Fuvarszámok” oszlopa szétbontva, fuvaronként egyszer.
 
-    Megosztott körnél a kör díja csak részarány, ezért az export díjat a kör díja / összes fuvardíj
-    arányában vesszük. Ha egy export fuvar hiányzik a naplóból (vagy HUF-os), az export díj üres.
+    A részfeladatok (15750-1, 15750-2 …) a törzsszámra (15750) képződnek le. Ezt használja minden
+    Fuvarnapló-alapú számítás (megbízók, ágak díja és km-e), hogy a párosítás egy helyen legyen.
     """
-    df = korok.copy()
-    df["Export díj"] = np.nan
-    df["Export díj forrás"] = "nincs fuvarnapló"
-    if naplo is None or naplo.empty:
-        return df
     n = naplo.drop_duplicates("fuvar").set_index("fuvar")
-    e = df[["Kör ID", "Hónap", "Fuvarszámok", BEVETEL]].copy()
+    e = korok[["Kör ID", "Hónap", "Fuvarszámok", BEVETEL]].copy()
     e["fuvar"] = e["Fuvarszámok"].astype(str).str.split(",")
     e = e.explode("fuvar")
     e["fuvar"] = e["fuvar"].str.strip().str.split("-").str[0]
     e = e[e["fuvar"].str.fullmatch(r"\d+", na=False)].drop_duplicates(["Kör ID", "Hónap", "fuvar"])
-    e["van"] = e["fuvar"].isin(n.index)
     e["tipus"] = e["fuvar"].map(n["tipus"])
+    e["ag"] = e["tipus"].map(_ag)
+    e["megbizo"] = e["fuvar"].map(n["megbizo"]) if "megbizo" in n else np.nan
     e["dij"] = e["fuvar"].map(n["dij_eur"])
-    e["exp"] = e["tipus"].isin(EXPORT_TIPUSOK)
-    g = e.groupby(["Kör ID", "Hónap"])
-    s = pd.DataFrame({
-        "mind": g["van"].all(),
-        "osszes": g["dij"].sum(min_count=1),
-        "osszes_ok": g["dij"].apply(lambda v: v.notna().all()),
-        "exp_db": g["exp"].sum(),
-        "exp_dij": e[e["exp"]].groupby(["Kör ID", "Hónap"])["dij"].sum(min_count=1),
-        "exp_ok": e[e["exp"]].groupby(["Kör ID", "Hónap"])["dij"].apply(lambda v: v.notna().all()),
-        "kor_dij": g[BEVETEL].first(),
-    })
-    s["exp_ok"] = s["exp_ok"].fillna(False).astype(bool)
-    # megosztott kör: a kör díja részarány -> export díj ugyanilyen arányban
-    arany = (s["kor_dij"] / s["osszes"]).where(s["mind"] & s["osszes_ok"] & (s["osszes"] > 0))
-    megosztott = arany.notna() & ((arany - 1).abs() > 0.01) & (arany < 1)
-    s["Export díj"] = (s["exp_dij"] * arany.where(megosztott, 1.0)).where(s["mind"] & s["exp_ok"]
-                                                                        | (s["exp_ok"] & (s["exp_db"] > 0)))
-    s["Export díj forrás"] = np.select(
-        [s["Export díj"].notna() & megosztott, s["Export díj"].notna(), s["exp_db"].eq(0) & s["mind"]],
-        ["fuvarnapló (megosztott kör, arányosítva)", "fuvarnapló", "nincs export fuvar"],
-        "hiányzik a fuvarnaplóból")
-    s.loc[s["Export díj forrás"].eq("nincs export fuvar"), "Export díj"] = 0.0
-    df = df.drop(columns=["Export díj", "Export díj forrás"]).merge(
-        s[["Export díj", "Export díj forrás"]].reset_index(), on=["Kör ID", "Hónap"], how="left")
-    df["Export díj forrás"] = df["Export díj forrás"].fillna("hiányzik a fuvarnaplóból")
-    df["Import és egyéb díj"] = df[BEVETEL] - df["Export díj"]
-    df["Export díj aránya %"] = df["Export díj"] / df[BEVETEL].where(df[BEVETEL] > 0) * 100
-    return df
+    e["km"] = e["fuvar"].map(n["km"]) if "km" in n else np.nan
+    return e
+
+
+def fuvarnaplo_adatok(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
+    """Körönként minden, ami a Fuvarnaplóból jön (egyszer számolva, a szűréstől függetlenül).
+
+    Visszaad: Kör ID, Hónap + Export / Import megbízó, '<ág> díj', 'Ágak díja forrás', '<ág> km',
+    '<ág> üres km', 'Ágak km forrás', valamint Export díj aránya % és Import és egyéb díj.
+    A korok lehet a nyers (prepare előtti) tábla is: csak azonosítók, km és címek kellenek belőle.
+    """
+    k = korok.copy()
+    for c in ["Km", "Rakott km", "Üres km", BEVETEL]:
+        k[c] = pd.to_numeric(k[c], errors="coerce")
+    e = kor_fuvarok(k, naplo) if naplo is not None and not naplo.empty else None
+    kulcs = ["Kör ID", "Hónap"]
+    out = kor_megbizok(k[kulcs + ["Fuvarszámok"]], naplo, e)[kulcs + ["Export megbízó", "Import megbízó"]]
+    out = out.merge(ag_dijak(k, naplo, e), on=kulcs, how="left").merge(ag_km(k, naplo, e), on=kulcs, how="left")
+    bev = out[kulcs].merge(k[kulcs + [BEVETEL]], on=kulcs, how="left")[BEVETEL]
+    out["Import és egyéb díj"] = bev - out["Export díj"]
+    out["Export díj aránya %"] = out["Export díj"] / bev.where(bev > 0) * 100
+    return out
 
 
 def vallalkozoi(p: pd.DataFrame, b: pd.DataFrame, tobblet_kor: float = 50.0) -> pd.DataFrame:
@@ -557,7 +547,7 @@ def vallalkozoi(p: pd.DataFrame, b: pd.DataFrame, tobblet_kor: float = 50.0) -> 
     return o.sort_values(["Javaslat", "Saját eredmény / kör"], key=lambda c: c.map(rend) if c.name == "Javaslat" else c)
 
 
-def kor_megbizok(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
+def kor_megbizok(korok: pd.DataFrame, naplo: pd.DataFrame | None, e: pd.DataFrame | None = None) -> pd.DataFrame:
     """Körönként az export és az import megbízó(k) a Fuvarnaplóból (fuvarszám alapján).
 
     A körfuvar-fájl „Megbízók” oszlopa nem mondja meg, melyik megbízó melyik irány, ezért ez a
@@ -567,15 +557,7 @@ def kor_megbizok(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFram
     if naplo is None or naplo.empty or "megbizo" not in naplo or naplo["megbizo"].isna().all():
         df["Export megbízó"] = df["Import megbízó"] = NINCS_NAPLO
         return df
-    n = naplo.drop_duplicates("fuvar").set_index("fuvar")
-    e = df[["Kör ID", "Hónap", "Fuvarszámok"]].copy()
-    e["fuvar"] = e["Fuvarszámok"].astype(str).str.split(",")
-    e = e.explode("fuvar")
-    e["fuvar"] = e["fuvar"].str.strip().str.split("-").str[0]
-    e = e[e["fuvar"].str.fullmatch(r"\d+", na=False)].drop_duplicates(["Kör ID", "Hónap", "fuvar"])
-    e["tipus"] = e["fuvar"].map(n["tipus"])
-    e["megbizo"] = e["fuvar"].map(n["megbizo"])
-    e["van"] = e["tipus"].notna()
+    e = (kor_fuvarok(df, naplo) if e is None else e).assign(van=lambda x: x["tipus"].notna())
 
     def osszefuz(sor: pd.DataFrame, tipusok: set[str]) -> pd.Series:
         x = sor[sor["tipus"].isin(tipusok) & sor["megbizo"].notna()]
@@ -618,7 +600,7 @@ def _ag(tipus) -> str | None:
     return "Egyéb"
 
 
-def ag_dijak(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
+def ag_dijak(korok: pd.DataFrame, naplo: pd.DataFrame | None, e: pd.DataFrame | None = None) -> pd.DataFrame:
     """Körönként az export, az import és az egyéb fuvarok díja a Fuvarnaplóból (EUR).
 
     Megosztott körnél a kör díja részarány, ezért az ágak díját ugyanilyen arányban vesszük.
@@ -632,12 +614,7 @@ def ag_dijak(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
     ures["Ágak díja forrás"] = "nincs fuvarnapló"
     if naplo is None or naplo.empty:
         return ures
-    n = naplo.drop_duplicates("fuvar").set_index("fuvar")
-    e = kulcs.assign(fuvar=kulcs["Fuvarszámok"].astype(str).str.split(",")).explode("fuvar")
-    e["fuvar"] = e["fuvar"].str.strip().str.split("-").str[0]
-    e = e[e["fuvar"].str.fullmatch(r"\d+", na=False)].drop_duplicates(["Kör ID", "Hónap", "fuvar"])
-    e["ag"] = e["fuvar"].map(n["tipus"]).map(_ag)
-    e["dij"] = e["fuvar"].map(n["dij_eur"])
+    e = kor_fuvarok(kulcs, naplo) if e is None else e
     g = e.groupby(["Kör ID", "Hónap"])
     s = pd.DataFrame({"kor_dij": g[BEVETEL].first(), "mind": g["ag"].apply(lambda v: v.notna().all())})
     for a in AGAK:
@@ -675,24 +652,18 @@ def ag_dijak(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
     return out
 
 
-def _naplo_ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
+def _naplo_ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None, e: pd.DataFrame | None = None) -> pd.DataFrame:
     """Körönként az ágak rakott km-e a Fuvarnapló „Összes km (Pontosított)” oszlopából (ha van)."""
     if naplo is None or naplo.empty or "km" not in naplo or naplo["km"].isna().all():
         return pd.DataFrame(columns=["Kör ID", "Hónap"] + AGAK)
-    n = naplo.drop_duplicates("fuvar").set_index("fuvar")
-    e = korok[["Kör ID", "Hónap", "Fuvarszámok"]].copy()
-    e = e.assign(fuvar=e["Fuvarszámok"].astype(str).str.split(",")).explode("fuvar")
-    e["fuvar"] = e["fuvar"].str.strip().str.split("-").str[0]
-    e = e[e["fuvar"].str.fullmatch(r"\d+", na=False)].drop_duplicates(["Kör ID", "Hónap", "fuvar"])
-    e["ag"] = e["fuvar"].map(n["tipus"]).map(_ag)
-    e["km"] = e["fuvar"].map(n["km"])
+    e = kor_fuvarok(korok, naplo) if e is None else e
     ok = e.groupby(["Kör ID", "Hónap"]).apply(lambda g: g["ag"].notna().all() and g["km"].notna().all())
     t = e.pivot_table(index=["Kör ID", "Hónap"], columns="ag", values="km", aggfunc="sum")
     t = t.reindex(columns=AGAK).fillna(0.0)
     return t[ok.reindex(t.index).fillna(False).astype(bool)].reset_index()
 
 
-def ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None = None) -> pd.DataFrame:
+def ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None = None, e: pd.DataFrame | None = None) -> pd.DataFrame:
     """Körönként az export, egyéb (semleges) és import szakasz km-e.
 
     0. Ha a Fuvarnaplóban van fuvaronkénti km („Összes km (Pontosított)”), és ezek összege egyezik
@@ -711,7 +682,7 @@ def ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None = None) -> pd.DataFram
     def pont(cim, alap=None):
         return geo.koordinata(cim, alap)
 
-    naplo_km = _naplo_ag_km(korok, naplo).set_index(["Kör ID", "Hónap"])
+    naplo_km = _naplo_ag_km(korok, naplo, e).set_index(["Kör ID", "Hónap"])
     sorok = []
     for r in korok[["Kör ID", "Hónap", "Km", "Rakott km", "Üres km",
                     "Kifelé kezdő cím", "Kifelé záró cím", "Nemzetközi (semleges) kezdő cím",
@@ -760,18 +731,17 @@ def ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None = None) -> pd.DataFram
     return pd.DataFrame(sorok)
 
 
-def ag_bontas(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
-    """Körönként export és import (és egyéb) ág: díj, becsült km, €/km és eredmény.
+def ag_bontas(korok: pd.DataFrame) -> pd.DataFrame:
+    """Körönként export és import (és egyéb) ág: díj, km, €/km és eredmény.
 
+    A díjak és km-ek már a körökön vannak (fuvarnaplo_adatok, betöltéskor egyszer számolva).
     Költség: a kör teljes költsége (futással arányos + fix) km-arányosan oszlik az ágakra, vagyis
     minden ág a kör önköltség/km-ével számol. Ág eredménye = ág díja − önköltség/km × ág km.
     """
-    if korok.empty:
-        return korok.assign(**{f"{a} díj": np.nan for a in AGAK})
-    dijak, kms = ag_dijak(korok, naplo), ag_km(korok, naplo)
-    uj_oszlop = (set(dijak.columns) | set(kms.columns)) - {"Kör ID", "Hónap"}
-    df = korok.drop(columns=[c for c in korok.columns if c in uj_oszlop]) \
-        .merge(dijak, on=["Kör ID", "Hónap"], how="left").merge(kms, on=["Kör ID", "Hónap"], how="left")
+    df = korok
+    if df.empty or f"{AGAK[0]} km" not in df:
+        return df.assign(**{f"{a} {m}": np.nan for a in AGAK for m in ["díj", "km", "eredmény"]}, Bontható=False,
+                         **{"Mínuszos ág": "–"})
     uj = {"Önköltség / km": (df["Futással arányos ktg"] + df["Fix ktg"]) / df["Km"].where(df["Km"] > 0)}
     futas_km = df["Futással arányos ktg"] / df["Km"].where(df["Km"] > 0)
     for a in AGAK:
@@ -783,17 +753,12 @@ def ag_bontas(korok: pd.DataFrame, naplo: pd.DataFrame | None) -> pd.DataFrame:
     df["Bontható"] = df[[f"{a} díj" for a in AGAK]].notna().all(axis=1) & \
         df[[f"{a} km" for a in AGAK]].notna().all(axis=1)
 
-    def minuszos(r):
-        if not r["Bontható"]:
-            return "–"
-        neg = [a for a in AGAK if r[f"{a} km"] > 0 and r[f"{a} eredmény"] < 0]
-        if not neg:
-            return "Egyik sem"
-        if {"Export", "Import"} <= set(neg):
-            return "Export és import"
-        return " + ".join(neg)
-
-    df["Mínuszos ág"] = df.apply(minuszos, axis=1)
+    neg = {a: (df[f"{a} km"] > 0) & (df[f"{a} eredmény"] < 0) for a in AGAK}
+    lista = pd.Series("", index=df.index)
+    for a in AGAK:
+        lista = lista.mask(neg[a], np.where(lista.eq(""), a, lista + " + " + a))
+    df["Mínuszos ág"] = np.select(
+        [~df["Bontható"], neg["Export"] & neg["Import"], lista.eq("")], ["–", "Export és import", "Egyik sem"], lista)
     return df
 
 
