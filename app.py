@@ -119,6 +119,12 @@ def fmt(x, f=EURKM):
     return "–" if pd.isna(x) else f.format(x).replace(",", " ").replace(".", ",")
 
 
+def szam_hu(s: str) -> float:
+    """Magyar formátumú szöveg -> szám: '1 234,5' -> 1234.5; üres -> NaN. Pontot is elfogad tizedesnek."""
+    s = str(s).replace("\u00a0", "").replace(" ", "").replace(",", ".")
+    return np.nan if s == "" else float(s)
+
+
 def _printf_py(f: str) -> str:
     """Streamlit/printf formátum -> Python formátum ezres tagolással: '%.0f €' -> '{:,.0f} €'."""
     return re.sub(r"%\.(\d)f", r"{:,.\1f}", f).replace("%%", "%")
@@ -173,9 +179,42 @@ def style_fig(fig, h=380):
     fig.update_layout(height=h, margin=dict(l=8, r=8, t=36, b=8), paper_bgcolor="#fff",
                       plot_bgcolor="#fff", font=dict(family="Fira, sans-serif", color="#1F2937"),
                       legend=dict(orientation="h", y=-0.18, title=None), separators=", ")
-    fig.update_xaxes(showgrid=False, linecolor=BORDER)
-    fig.update_yaxes(gridcolor="#EDEFF3", zerolinecolor="#9CA3AF")
+    # tengelyfeliratok: teljes szám ezres tagolással (20 000, nem 20k), a separators=", " miatt szóközzel
+    fig.update_xaxes(showgrid=False, linecolor=BORDER, separatethousands=True, exponentformat="none")
+    fig.update_yaxes(gridcolor="#EDEFF3", zerolinecolor="#9CA3AF", separatethousands=True, exponentformat="none")
     return fig
+
+
+def excel_formatum(oszlop: str, s: pd.Series) -> str | None:
+    """Excel-számformátum oszlopnév alapján. A magyar Excel ezt 1 234,567 alakban mutatja."""
+    if not pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+        return None
+    n = str(oszlop)
+    if "ID" in n.split():
+        return "0"
+    if "/ km" in n or "€/km" in n:
+        return "#,##0.000"
+    if "%" in n:
+        return "#,##0.0"
+    if re.search(r"díj|eredmény|hatás|ktg|bevétel|eltérés|fedezet|karbantartás|\bkm\b", n.lower()):
+        return "#,##0"  # euróösszeg és km: egészre
+    if (s.dropna() % 1 == 0).all():
+        return "#,##0"
+    return "#,##0" if s.abs().median() >= 100 else "#,##0.0"  # összeg / km egész, nap, l/100km 1 tizedes
+
+
+def excel_lap(xw, df: pd.DataFrame, lap: str):
+    """DataFrame Excel-lapra, számformátummal, rögzített fejléccel és olvasható oszlopszélességgel."""
+    df.to_excel(xw, sheet_name=lap, index=False)
+    ws = xw.sheets[lap]
+    ws.freeze_panes = "A2"
+    for j, c in enumerate(df.columns, start=1):
+        betu = ws.cell(row=1, column=j).column_letter
+        ws.column_dimensions[betu].width = min(max(len(str(c)) + 2, 10), 40)
+        f = excel_formatum(c, df[c])
+        if f:
+            for cella in ws[betu][1:]:
+                cella.number_format = f
 
 
 # --------------------------------------------------------------------------- adatok
@@ -889,13 +928,40 @@ if t_szc.open:  # csak a megnyitott fül számol (gyorsabb)
                 fl[c] = np.nan
         fl["nemz_gjmu"] = fl["nemz_gjmu"].fillna(70)
         fl["cel_sofor"] = fl["honap"].map(lambda m: (st.session_state.get("cel") or {}).get(m)).fillna(fl["nemz_gjmu"])
-        szerk = st.data_editor(
-            fl[["honap", "nemz_gjmu", "nemz_gkv", "cel_sofor"] + oszl[2:]],
-            hide_index=True, width="stretch", disabled=["honap"],
-            column_config={"honap": "Hónap", "nemz_gjmu": "Nemz. autó (db)", "nemz_gkv": "Nemz. sofőr (tény)",
-                           "cel_sofor": st.column_config.NumberColumn("Cél sofőrszám", help="Alapból = autók száma"),
-                           "atl_ledolg_nap": "Átl. ledolg. nap", "km_per_ledolg_nap": "Km / ledolg. nap",
-                           "szabadsag_nap": "Szabadság (nap)", "tappenz_nap": "Táppénz (nap)"})
+        # A data_editor számoszlopa csak pontos tizedest tud, ezért magyar formátumú szövegként jelenik meg
+        # (63,1 · 1 234), mentéskor visszaalakítjuk. A változatlan cellák az eredeti, kerekítetlen értéket tartják.
+        szerk_oszl = ["nemz_gjmu", "nemz_gkv", "cel_sofor"] + oszl[2:]
+        szerk_fmt = {"nemz_gjmu": "{:,.0f}", "nemz_gkv": "{:,.1f}", "cel_sofor": "{:,.1f}",
+                     "atl_ledolg_nap": "{:,.1f}", "km_per_ledolg_nap": "{:,.0f}",
+                     "szabadsag_nap": "{:,.0f}", "tappenz_nap": "{:,.0f}"}
+        fl_szam = fl[["honap"] + szerk_oszl].reset_index(drop=True)
+        fl_szam[szerk_oszl] = fl_szam[szerk_oszl].apply(pd.to_numeric, errors="coerce").astype(float)
+        fl_szov = fl_szam.copy()
+        for c in szerk_oszl:
+            fl_szov[c] = fl_szam[c].map(lambda v, f=szerk_fmt[c]: "" if pd.isna(v) else
+                                        fmt(v, "{:,.0f}" if c == "cel_sofor" and float(v).is_integer() else f))
+        szoveg_oszlop = (lambda cim, **kw: st.column_config.TextColumn(cim, alignment="right", **kw))
+        szerk_szov = st.data_editor(
+            fl_szov, hide_index=True, width="stretch", disabled=["honap"],
+            column_config={"honap": "Hónap", "nemz_gjmu": szoveg_oszlop("Nemz. autó (db)"),
+                           "nemz_gkv": szoveg_oszlop("Nemz. sofőr (tény)"),
+                           "cel_sofor": szoveg_oszlop("Cél sofőrszám", help="Alapból = autók száma"),
+                           "atl_ledolg_nap": szoveg_oszlop("Átl. ledolg. nap"),
+                           "km_per_ledolg_nap": szoveg_oszlop("Km / ledolg. nap"),
+                           "szabadsag_nap": szoveg_oszlop("Szabadság (nap)"),
+                           "tappenz_nap": szoveg_oszlop("Táppénz (nap)")})
+        szerk, hibas = fl_szam.copy(), []
+        for c in szerk_oszl:
+            for i in szerk.index:
+                uj = str(szerk_szov.at[i, c] if pd.notna(szerk_szov.at[i, c]) else "").strip()
+                if uj == fl_szov.at[i, c]:
+                    continue  # nem írták át: az eredeti érték marad
+                try:
+                    szerk.at[i, c] = szam_hu(uj)
+                except ValueError:
+                    hibas.append(f"{szerk.at[i, 'honap']} · {uj}")
+        if hibas:
+            st.warning("Ezek nem értelmezhetők számként, az eredeti érték maradt: " + ", ".join(hibas))
         g1, g2, _ = st.columns([1.3, 1.3, 3])
         if g1.button("Szcenárió újraszámítása", type="primary", width="stretch",
                      help="A táblázatban átírt értékekkel számol újra minden fülön."):
@@ -941,18 +1007,18 @@ if t_kor.open:  # csak a megnyitott fül számol (gyorsabb)
             """Csak a letöltés gomb megnyomásakor készül el (nem minden kattintásnál)."""
             buf = io.BytesIO()
             with pd.ExcelWriter(buf, engine="openpyxl") as xw:
-                b_all.to_excel(xw, sheet_name="Viszonylatok", index=False)
-                kd.osszesit(p, ["Hónap"], elvart).to_excel(xw, sheet_name="Havi összesítő", index=False)
-                kt.to_excel(xw, sheet_name="Összes fuvar (szűrt)", index=False)
+                excel_lap(xw, b_all, "Viszonylatok")
+                excel_lap(xw, kd.osszesit(p, ["Hónap"], elvart), "Havi összesítő")
+                excel_lap(xw, kt, "Összes fuvar (szűrt)")
                 ab_x = kd.ag_bontas(p)
-                kd.ag_osszesit(ab_x, ["Viszonylat"]).to_excel(xw, sheet_name="Export-import viszonylatok", index=False)
-                ab_x[ab_x["Bontható"]][["Kör ID", "Hónap", "Viszonylat", "Mínuszos ág"] + [
-                    f"{a} {m}" for a in kd.AGAK for m in ["díj", "km", "díj / km", "eredmény"]] + ["Önköltség / km"]] \
-                    .to_excel(xw, sheet_name="Export-import körök", index=False)
+                excel_lap(xw, kd.ag_osszesit(ab_x, ["Viszonylat"]), "Export-import viszonylatok")
+                excel_lap(xw, ab_x[ab_x["Bontható"]][["Kör ID", "Hónap", "Viszonylat", "Mínuszos ág"] + [
+                    f"{a} {m}" for a in kd.AGAK for m in ["díj", "km", "díj / km", "eredmény"]] + ["Önköltség / km"]],
+                    "Export-import körök")
                 oo = kd.okok(p, min_kor=int(min_kor)).nsmallest(50, "Eredmény")
-                oo[["Kör ID", "Hónap", "Viszonylat", "Reláció", "Megbízók", "Km", "Napok", "Eredmény", "Eredmény / km",
-                    "bm Eredmény / km", "Eltérés (EUR)", "Fő okok"] + [c for c in oo.columns if c.startswith("Hatás: ")]] \
-                    .to_excel(xw, sheet_name="Legrosszabb körök", index=False)
+                excel_lap(xw, oo[["Kör ID", "Hónap", "Viszonylat", "Reláció", "Megbízók", "Km", "Napok", "Eredmény",
+                                  "Eredmény / km", "bm Eredmény / km", "Eltérés (EUR)", "Fő okok"]
+                                 + [c for c in oo.columns if c.startswith("Hatás: ")]], "Legrosszabb körök")
             return buf.getvalue()
 
         st.download_button("Excel letöltése", excel_fajl, "korfuvar_elemzes.xlsx",
