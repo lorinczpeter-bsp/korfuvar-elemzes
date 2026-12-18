@@ -16,7 +16,7 @@ from korfuvar import data as kd
 from korfuvar import sheets
 from korfuvar import sugo
 # Streamlit Cloud frissítés után a régi korfuvar-modulok a memóriában maradhatnak: ilyenkor újratöltjük őket
-if not hasattr(kd, "fuvarnaplo_adatok") or not hasattr(sugo, "FEJEZETEK"):
+if not hasattr(kd, "ures_felosztas") or not hasattr(sugo, "FEJEZETEK"):
     import importlib
     for _m in (kd, sheets, sugo):
         importlib.reload(_m)
@@ -192,7 +192,7 @@ def excel_formatum(oszlop: str, s: pd.Series) -> str | None:
     n = str(oszlop)
     if "ID" in n.split():
         return "0"
-    if "/ km" in n or "€/km" in n:
+    if "/ km" in n or "€/km" in n or "/ rakott km" in n:
         return "#,##0.000"
     if "%" in n:
         return "#,##0.0"
@@ -516,12 +516,16 @@ if t_att.open:  # csak a megnyitott fül számol (gyorsabb)
                     "Szükséges díj / km (szcenárió)": "Szükséges díj €/km teljes sofőrállománnyal",
                     "Hiányzó díj / km (szcenárió)": "Hiányzó €/km teljes sofőrállománnyal"})
         st.markdown("#### Havi részletek")
-        havi = h[["Hónap", "Körök", "Km", "Bevétel / km", "Futással arányos ktg / km", "Fix ktg / km",
-                   "Fedezet / km", "Eredmény / km", "Fix ktg (szcenárió) / km", "Eredmény (szcenárió) / km",
-                   "Eredmény", "Eredmény (szcenárió)"]]
-        html_table(havi, {**{c: "{:,.3f}" for c in havi.columns if c.endswith("/ km")},
-                           "Körök": "{:,.0f}", "Km": "{:,.0f}", "Eredmény": EUR, "Eredmény (szcenárió)": EUR},
-                   {c: c.replace(" / km", " €/km") for c in havi.columns})
+        havi = h[["Hónap", "Körök", "Km", "Üres km %", "Bevétel / km", "Díj / rakott km", "Futással arányos ktg / km",
+                   "Fix ktg / km", "Fedezet / km", "Eredmény / km", "Fix ktg (szcenárió) / km",
+                   "Eredmény (szcenárió) / km", "Eredmény", "Eredmény (szcenárió)"]]
+        html_table(havi, {**{c: "{:,.3f}" for c in havi.columns if c.endswith("/ km") or c == "Díj / rakott km"},
+                           "Körök": "{:,.0f}", "Km": "{:,.0f}", "Üres km %": "{:,.1f}%", "Eredmény": EUR,
+                           "Eredmény (szcenárió)": EUR},
+                   {**{c: c.replace(" / km", " €/km") for c in havi.columns},
+                    "Bevétel / km": "Díj €/km (összes km)", "Díj / rakott km": "Díj €/rakott km (üres nélkül)"})
+        st.caption("Minden €/km az összes futott km-re (menetlevél: rakott + üres) vetít. A „Díj €/rakott km” "
+                   "csak a fuvarfeladatban rögzített km-mel oszt; a kettő különbsége az üres futás hatása.")
 
 # --------------------------------------------------------------------------- Legrosszabb körök
 if t_rossz.open:  # csak a megnyitott fül számol (gyorsabb)
@@ -640,8 +644,9 @@ if t_visz.open:  # csak a megnyitott fül számol (gyorsabb)
             bt = b[b["Kategória"].isin(kat_szuro)]
             cols = ["Viszonylat", "Kategória", "Körök", "Hónapok", "Negatív körök %", "Fedezet negatív %",
                     "Nap / kör", "Km / nap", "Üres km %",
-                    "Bevétel / km", "Árbevétel-arányos eredmény %", "Nullszaldós díj / km", "Szükséges díj / km",
-                    "Hiányzó díj / km", "Szükséges díjemelés %", "Szükséges díj / km (szcenárió)", "Futással arányos ktg / km", "Fix ktg / km", "Fedezet / km",
+                    "Bevétel / km", "Díj / rakott km", "Árbevétel-arányos eredmény %", "Nullszaldós díj / km",
+                    "Szükséges díj / km", "Hiányzó díj / km", "Szükséges díjemelés %", "Szükséges díj / km (szcenárió)",
+                    "Futással arányos ktg / km", "Fix ktg / km", "Fedezet / km",
                     "Eredmény / km", "Eredmény (szcenárió) / km", "Eredmény", "Javaslat"]
             tabla(st, bt[cols], hide_index=True, width="stretch", height=460, column_config={
                 **{c: st.column_config.NumberColumn(format="%.3f") for c in cols if c.endswith("/ km")},
@@ -650,7 +655,11 @@ if t_visz.open:  # csak a megnyitott fül számol (gyorsabb)
                 "Nap / kör": st.column_config.NumberColumn(format="%.1f", help="Menetlevél szerinti napok átlagosan"),
                 "Km / nap": st.column_config.NumberColumn(format="%.0f", help="Alacsony érték: sok állás / várakozás"),
                 "Üres km %": st.column_config.NumberColumn(format="%.1f%%", help="Üresen futott km aránya (km-súlyozott)"),
-                "Bevétel / km": st.column_config.NumberColumn("Díj / km", format="%.3f"),
+                "Bevétel / km": st.column_config.NumberColumn("Díj / km", format="%.3f",
+                                                              help="Díj / összes km (rakott + üres, menetlevél szerint)"),
+                "Díj / rakott km": st.column_config.NumberColumn(
+                    format="%.3f", help="Díj csak a fuvarfeladatban rögzített (rakott) km-re vetítve, üres futás nélkül. "
+                                        "A különbség a Díj / km-hez képest az üres futás hatása."),
                 "Szükséges díjemelés %": st.column_config.NumberColumn(format="%.1f%%"),
                 "Árbevétel-arányos eredmény %": st.column_config.NumberColumn("Eredmény %", format="%.1f%%"),
                 "Eredmény": st.column_config.NumberColumn(format="%.0f €")})
@@ -719,7 +728,13 @@ if t_ag.open:  # csak a megnyitott fül számol (gyorsabb)
     with t_ag:
         st.caption("Körönként az export és az import ág díja, km-e és eredménye (ág díja − a kör önköltsége/km × "
                    "ág km). Díj és rakott km a Fuvarnaplóból; a km számítását a Súgó írja le.")
-        ab = kd.ag_bontas(p)
+        ures_mod = st.radio("Üres km felosztása az ágak között", list(kd.URES_MODOK), key="ures_mod",
+                            horizontal=True,
+                            help="Rakott km arányában: az export és az import a saját rakott km-e arányában viseli "
+                                 "a kör üres km-ét. Import viseli: az export lerakójától az import felrakójához vezető "
+                                 "üres átállás teljes egészében az importot terheli. Fele-fele: ezt az átállást "
+                                 "félig az export, félig az import viseli. A kör üres km-e mindhárom esetben ugyanannyi.")
+        ab = kd.ag_bontas(p, ures_mod)
         bonthato = ab[ab["Bontható"]]
         hianyzo_dij = ab[ab["Ágak díja forrás"].eq("hiányzik a fuvarnaplóból") | ab["Ágak díja forrás"].eq("nincs fuvarnapló")]
         nincs_km = ab[ab["Ágak km forrás"].astype(str).str.startswith("nincs")]
@@ -774,7 +789,8 @@ if t_ag.open:  # csak a megnyitott fül számol (gyorsabb)
                            "Bal alsó negyed: mindkét ág veszteséges.")
             acol = ["Viszonylat", "Körök", "Mínuszos ág", "Export díj / km", "Import díj / km", "Kör díj / km",
                     "Önköltség / km", "Export eredmény / km", "Import eredmény / km", "Export km / kör",
-                    "Import km / kör", "Export eredmény", "Import eredmény", "Export negatív %", "Import negatív %"]
+                    "Import km / kör", "Export üres km %", "Import üres km %", "Export eredmény", "Import eredmény",
+                    "Export negatív %", "Import negatív %"]
             if av["Egyéb körök"].sum() > 0:
                 acol += ["Egyéb körök", "Egyéb díj / km", "Egyéb eredmény"]
             tabla(st, av.sort_values("Eredmény")[acol], hide_index=True, width="stretch", height=460, column_config={
@@ -786,16 +802,20 @@ if t_ag.open:  # csak a megnyitott fül számol (gyorsabb)
                 "Kör díj / km": st.column_config.NumberColumn("Teljes kör díj / km", format="%.3f"),
                 "Önköltség / km": st.column_config.NumberColumn(
                     format="%.3f", help="A kör teljes költsége / km (futással arányos + fix); mindkét ág ezzel számol"),
-                "Export km / kör": st.column_config.NumberColumn(format="%.0f", help="Rakott km a Fuvarnaplóból (vagy becslés)"),
+                "Export km / kör": st.column_config.NumberColumn(
+                    format="%.0f", help="Rakott km (Fuvarnapló) + az ágra jutó üres km, a választott felosztás szerint"),
                 "Import km / kör": st.column_config.NumberColumn(
-                    format="%.0f", help="Rakott km + az import felrakójához vezető (becsült) üres km")})
+                    format="%.0f", help="Rakott km (Fuvarnapló) + az ágra jutó üres km, a választott felosztás szerint"),
+                "Export üres km %": st.column_config.NumberColumn(format="%.1f%%"),
+                "Import üres km %": st.column_config.NumberColumn(format="%.1f%%")})
 
             st.markdown("#### Körök export és import ágai")
             av_lista = list(av.sort_values("Körök", ascending=False)["Viszonylat"])
             ag_vis = st.selectbox("Viszonylat", av_lista, index=None, placeholder="Minden viszonylat", key="ag_vis")
             kk = bonthato if ag_vis is None else bonthato[bonthato["Viszonylat"] == ag_vis]
             kcol = ["Kör ID", "Hónap", "Viszonylat", "Export megbízó", "Import megbízó", "Mínuszos ág",
-                    "Export díj", "Export km", "Export díj / km", "Import díj", "Import km", "Import üres km",
+                    "Export díj", "Export km", "Export üres km", "Export díj / km", "Import díj", "Import km",
+                    "Import üres km",
                     "Import díj / km", "Önköltség / km", "Export eredmény", "Import eredmény", "Egyéb díj", "Egyéb km",
                     "Eredmény", "Ágak díja forrás", "Ágak km forrás"]
             tabla(st, kk.sort_values("Eredmény")[kcol], hide_index=True, width="stretch", height=460, column_config={
@@ -803,7 +823,8 @@ if t_ag.open:  # csak a megnyitott fül számol (gyorsabb)
                 **{c: st.column_config.NumberColumn(format="%.0f") for c in kcol if c.endswith(" km") and "/" not in c},
                 **{c: st.column_config.NumberColumn(format="%.0f €") for c in kcol
                    if c.endswith("díj") or c.endswith("eredmény") or c == "Eredmény"},
-                "Import üres km": st.column_config.NumberColumn(format="%.0f", help="Üres rávezetés az import felrakójához"),
+                "Export üres km": st.column_config.NumberColumn(format="%.0f", help="Az exportra jutó üres km (választott felosztás)"),
+                "Import üres km": st.column_config.NumberColumn(format="%.0f", help="Az importra jutó üres km (választott felosztás)"),
                 "Eredmény": st.column_config.NumberColumn("Kör eredménye", format="%.0f €")})
 
 # --------------------------------------------------------------------------- Partnerek
@@ -983,8 +1004,9 @@ if t_kor.open:  # csak a megnyitott fül számol (gyorsabb)
                    "az Excel a szűrt köröket tartalmazza.")
         cols = ["Kör ID", "Hónap", "Kör kezdete dátum", "Kör vége dátum", "Viszonylat", "Régiópár", "Reláció",
                 "Célország", "Export megbízó", "Import megbízó", "Fuvarszámok", "Vontatmány", "Státusz",
-                "Km", "Rakott km %", "Bevétel", "Futással arányos ktg", "Fix ktg", "Fedezet", "Eredmény",
-                "Bevétel / km", "Fedezet / km", "Eredmény / km", "Eredmény (szcenárió) / km", "Export díj"]
+                "Km", "Rakott km", "Üres km", "Rakott km %", "Bevétel", "Futással arányos ktg", "Fix ktg", "Fedezet",
+                "Eredmény", "Bevétel / km", "Díj / rakott km", "Fedezet / km", "Eredmény / km",
+                "Eredmény (szcenárió) / km", "Export díj"]
         keres = st.text_input("Keresés (viszonylat, megbízó, rendszám, fuvarszám)",
                               placeholder="pl. DE65, HARTMANN, AEBY409, 15410")
         kt = p[cols]
@@ -997,7 +1019,11 @@ if t_kor.open:  # csak a megnyitott fül számol (gyorsabb)
             **{c: st.column_config.NumberColumn(format="%.3f") for c in cols if c.endswith("/ km")},
             **{c: st.column_config.NumberColumn(format="%.0f €") for c in
                ["Bevétel", "Futással arányos ktg", "Fix ktg", "Fedezet", "Eredmény", "Export díj"]},
-            "Km": st.column_config.NumberColumn(format="%.0f"),
+            "Km": st.column_config.NumberColumn(format="%.0f", help="Menetlevél km = rakott + üres"),
+            "Rakott km": st.column_config.NumberColumn(format="%.0f", help="Fuvarfeladatban rögzített km"),
+            "Üres km": st.column_config.NumberColumn(format="%.0f"),
+            "Bevétel / km": st.column_config.NumberColumn("Díj / km", format="%.3f", help="Díj / összes km (rakott + üres)"),
+            "Díj / rakott km": st.column_config.NumberColumn(format="%.3f", help="Díj / rakott km, üres futás nélkül"),
             "Rakott km %": st.column_config.NumberColumn(format="%.1f%%"),
             "Kör kezdete dátum": st.column_config.DateColumn("Kezdete", format="YYYY.MM.DD"),
             "Kör vége dátum": st.column_config.DateColumn("Vége", format="YYYY.MM.DD")})
@@ -1010,10 +1036,10 @@ if t_kor.open:  # csak a megnyitott fül számol (gyorsabb)
                 excel_lap(xw, b_all, "Viszonylatok")
                 excel_lap(xw, kd.osszesit(p, ["Hónap"], elvart), "Havi összesítő")
                 excel_lap(xw, kt, "Összes fuvar (szűrt)")
-                ab_x = kd.ag_bontas(p)
+                ab_x = kd.ag_bontas(p, st.session_state.get("ures_mod", kd.URES_ALAP))
                 excel_lap(xw, kd.ag_osszesit(ab_x, ["Viszonylat"]), "Export-import viszonylatok")
                 excel_lap(xw, ab_x[ab_x["Bontható"]][["Kör ID", "Hónap", "Viszonylat", "Mínuszos ág"] + [
-                    f"{a} {m}" for a in kd.AGAK for m in ["díj", "km", "díj / km", "eredmény"]] + ["Önköltség / km"]],
+                    f"{a} {m}" for a in kd.AGAK for m in ["díj", "km", "üres km", "díj / km", "eredmény"]] + ["Önköltség / km"]],
                     "Export-import körök")
                 oo = kd.okok(p, min_kor=int(min_kor)).nsmallest(50, "Eredmény")
                 excel_lap(xw, oo[["Kör ID", "Hónap", "Viszonylat", "Reláció", "Megbízók", "Km", "Napok", "Eredmény",

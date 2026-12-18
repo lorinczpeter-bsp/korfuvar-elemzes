@@ -215,6 +215,11 @@ def prepare(raw: pd.DataFrame, besorolas: pd.DataFrame, flotta: pd.DataFrame,
         df[f"{c} / km"] = df[c] / km
     df.rename(columns={f"{BEVETEL} / km": "Bevétel / km"}, inplace=True)
     df["Bevétel"] = df[BEVETEL]
+    # Km = menetlevél km = rakott + üres. A fuvarfeladatban rögzített (rakott) km-re vetített díj külön látszik,
+    # hogy kiderüljön, mennyit „szépítene” az üres futás kihagyása.
+    for c in ["Rakott km", "Üres km"]:
+        df[c] = pd.to_numeric(df[c], errors="coerce") if c in df else np.nan
+    df["Díj / rakott km"] = df["Bevétel"] / df["Rakott km"].where(df["Rakott km"] > 0)
     return Adat(df, ktg_cols, besorolatlan)
 
 
@@ -230,12 +235,14 @@ def osszesit(df: pd.DataFrame, by: list[str], elvart: float = 0.0) -> pd.DataFra
     """elvart: elvárt árbevétel-arányos eredmény (0,05 = 5%)."""
     df = df.assign(_napok=pd.to_numeric(df.get("Menetlevél ∑ nap"), errors="coerce"),
                    _rakott_km=df["Km"] * pd.to_numeric(df.get("Rakott km %"), errors="coerce") / 100,
-                   _km_rakottal=df["Km"].where(pd.to_numeric(df.get("Rakott km %"), errors="coerce").notna()))
+                   _km_rakottal=df["Km"].where(pd.to_numeric(df.get("Rakott km %"), errors="coerce").notna()),
+                   _bev_rakottal=df["Bevétel"].where(pd.to_numeric(df.get("Rakott km %"), errors="coerce").notna()))
     g = df.groupby(by, dropna=False)
     out = g.agg(**{
         "Napok": ("_napok", "sum"),
         "_rakott_km": ("_rakott_km", "sum"),
         "_km_rakottal": ("_km_rakottal", "sum"),
+        "_bev_rakottal": ("_bev_rakottal", "sum"),
         "Körök": ("Kör ID", "size"),
         "Hónapok": ("Hónap", "nunique"),
         "Km": ("Km", "sum"),
@@ -253,7 +260,9 @@ def osszesit(df: pd.DataFrame, by: list[str], elvart: float = 0.0) -> pd.DataFra
     out["Nap / kör"] = out["Napok"] / out["Körök"]
     out["Km / nap"] = out["Km"] / out["Napok"].where(out["Napok"] > 0)
     out["Üres km %"] = (1 - out["_rakott_km"] / out["_km_rakottal"].where(out["_km_rakottal"] > 0)) * 100
-    out = out.drop(columns=["_rakott_km", "_km_rakottal"])
+    out["Üres km"] = out["_km_rakottal"] - out["_rakott_km"]
+    out["Díj / rakott km"] = out["_bev_rakottal"] / out["_rakott_km"].where(out["_rakott_km"] > 0)
+    out = out.drop(columns=["_rakott_km", "_km_rakottal", "_bev_rakottal"])
     # Nullszaldós díj: az a fajlagos díj, amelynél az eredmény 0 (= teljes költség / km)
     out["Nullszaldós díj / km"] = out["Futással arányos ktg / km"] + out["Fix ktg / km"]
     out["Nullszaldós díj / km (szcenárió)"] = out["Futással arányos ktg / km"] + out["Fix ktg (szcenárió) / km"]
@@ -731,10 +740,47 @@ def ag_km(korok: pd.DataFrame, naplo: pd.DataFrame | None = None, e: pd.DataFram
     return pd.DataFrame(sorok)
 
 
-def ag_bontas(korok: pd.DataFrame) -> pd.DataFrame:
+# Az üres km felosztása az ágak között (Peti döntése 2026-12-18: alapból a rakott km arányában)
+URES_MODOK = {
+    "Rakott km arányában": "aranyos",
+    "Import viseli (átállás az import felrakóhoz)": "import",
+    "Fele-fele export és import": "fele",
+}
+URES_ALAP = "Rakott km arányában"
+
+
+def ures_felosztas(df: pd.DataFrame, mod: str = URES_ALAP) -> pd.DataFrame:
+    """Az ágak km-ét az üres km választott felosztásával adja vissza ('<ág> km', '<ág> üres km').
+
+    A betöltéskor számolt ág_km() az üres rávezetést annak az ágnak adja, amelyik felrakójához vezetett
+    (ez az „Import viseli” mód). A rakott km nem változik, csak az üres km oszlik másként; a kör üres km-e
+    összesen ugyanannyi marad.
+    """
+    m = URES_MODOK.get(mod, mod)
+    rakott = {a: (df[f"{a} km"] - df[f"{a} üres km"]) for a in AGAK}
+    ures = {a: df[f"{a} üres km"] for a in AGAK}
+    if m == "aranyos":
+        ossz_r = sum(rakott.values())
+        ossz_u = sum(ures.values())
+        ures = {a: ossz_u * (rakott[a] / ossz_r.where(ossz_r > 0)) for a in AGAK}
+    elif m == "fele":
+        van_exp = rakott["Export"] > 0
+        fel = ures["Import"] / 2
+        ures = {"Export": ures["Export"] + fel.where(van_exp, 0.0),
+                "Import": ures["Import"] - fel.where(van_exp, 0.0),
+                "Egyéb": ures["Egyéb"]}
+    out = {}
+    for a in AGAK:
+        out[f"{a} üres km"] = ures[a]
+        out[f"{a} km"] = rakott[a] + ures[a]
+    return pd.DataFrame(out, index=df.index)
+
+
+def ag_bontas(korok: pd.DataFrame, ures_mod: str = URES_ALAP) -> pd.DataFrame:
     """Körönként export és import (és egyéb) ág: díj, km, €/km és eredmény.
 
     A díjak és km-ek már a körökön vannak (fuvarnaplo_adatok, betöltéskor egyszer számolva).
+    Az üres km az ágak között `ures_mod` szerint oszlik (URES_MODOK).
     Költség: a kör teljes költsége (futással arányos + fix) km-arányosan oszlik az ágakra, vagyis
     minden ág a kör önköltség/km-ével számol. Ág eredménye = ág díja − önköltség/km × ág km.
     """
@@ -742,6 +788,8 @@ def ag_bontas(korok: pd.DataFrame) -> pd.DataFrame:
     if df.empty or f"{AGAK[0]} km" not in df:
         return df.assign(**{f"{a} {m}": np.nan for a in AGAK for m in ["díj", "km", "eredmény"]}, Bontható=False,
                          **{"Mínuszos ág": "–"})
+    fk = ures_felosztas(df, ures_mod)
+    df = pd.concat([df.drop(columns=list(fk.columns)), fk], axis=1)
     uj = {"Önköltség / km": (df["Futással arányos ktg"] + df["Fix ktg"]) / df["Km"].where(df["Km"] > 0)}
     futas_km = df["Futással arányos ktg"] / df["Km"].where(df["Km"] > 0)
     for a in AGAK:
@@ -774,6 +822,7 @@ def ag_osszesit(df: pd.DataFrame, by: list[str]) -> pd.DataFrame:
         agg[f"{a} körök"] = (f"{a} km", lambda v: int((v > 0).sum()))
         agg[f"{a} díj"] = (f"{a} díj", "sum")
         agg[f"{a} km"] = (f"{a} km", "sum")
+        agg[f"{a} üres km"] = (f"{a} üres km", "sum")
         agg[f"{a} eredmény"] = (f"{a} eredmény", "sum")
         agg[f"{a} neg"] = (f"{a} eredmény", lambda v: int((v < -0.5).sum()))
     o = d.groupby(by, dropna=False).agg(**agg)
@@ -783,6 +832,7 @@ def ag_osszesit(df: pd.DataFrame, by: list[str]) -> pd.DataFrame:
         o[f"{a} díj / km"] = o[f"{a} díj"] / o[f"{a} km"].where(o[f"{a} km"] > 0)
         o[f"{a} eredmény / km"] = o[f"{a} eredmény"] / o[f"{a} km"].where(o[f"{a} km"] > 0)
         o[f"{a} km / kör"] = o[f"{a} km"] / o[f"{a} körök"].where(o[f"{a} körök"] > 0)
+        o[f"{a} üres km %"] = o[f"{a} üres km"] / o[f"{a} km"].where(o[f"{a} km"] > 0) * 100
         o[f"{a} negatív %"] = o[f"{a} neg"] / o[f"{a} körök"].where(o[f"{a} körök"] > 0) * 100
 
     def minuszos(r):

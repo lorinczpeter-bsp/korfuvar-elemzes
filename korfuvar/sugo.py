@@ -75,7 +75,10 @@ FEJEZETEK = [
             "Havi **bevétel és költség EUR/km** oszlopdiagram, a teljes sofőrállományú nullszaldós díjjal.",
             "**Költségszerkezet**: melyik költségsor mennyi EUR/km a kiválasztott időszakban.",
             "**Díjszint és szükséges díj havonta**: mennyi díj hiányzott km-enként az elvárt eredményhez.",
-            "**Havi részletek** táblázat: körök, km, fedezet, eredmény, szcenárió havonta.",
+            "**Havi részletek** táblázat: körök, km, üres km %, fedezet, eredmény, szcenárió havonta.",
+            "Minden **€/km** az összes futott km-re vetít (menetlevél km = rakott + üres), vagyis az üres futás "
+            "benne van. A **Díj / rakott km** oszlop (Havi részletek, Viszonylatok, Összes fuvar) csak a "
+            "fuvarfeladatban rögzített km-mel oszt; a kettő különbsége mutatja az üres futás hatását.",
         ],
     },
     {
@@ -121,8 +124,9 @@ FEJEZETEK = [
             "Az ágak **díja** a Fuvarnaplóból jön, fuvarszám és fuvarfeladat-típus alapján. Fuvarnapló nélkül "
             "az adott hónap körei nem bonthatók (a fül tetején látszik, mely hónapokhoz hiányzik).",
             "Az ágak **rakott km**-e a Fuvarnapló „Összes km (Pontosított)” oszlopából jön; ha hiányzik vagy nem "
-            "egyezik a kör rakott km-ével, a címek irányítószámából becsüljük. Az **üres km** becsléssel oszlik: "
-            "az import felrakójához vezető üres km az importot terheli.",
+            "egyezik a kör rakott km-ével, a címek irányítószámából becsüljük. Az **üres km** felosztása a fül "
+            "tetején választható: alapból a **rakott km arányában** oszlik az ágak között; választható, hogy az "
+            "import felrakójához vezető üres átállást teljesen az import viselje, vagy fele-fele az export és az import.",
             "Az **ág eredménye** = ág díja − a kör önköltsége/km × ág km. Az önköltség/km a kör teljes "
             "költsége (futással arányos + fix) osztva a kör km-ével, mindkét ágra ugyanaz.",
             "**Egyéb** ág: harmadik országos, EU körfuvar és egyéb fuvarok, ha vannak a körben.",
